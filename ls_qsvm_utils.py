@@ -28,11 +28,18 @@ class QuantumKernelComputer:
         self.n_qubits = n_qubits
         self.n_layers = n_layers
         self.shots = shots
-        self.device = qml.device(device_name, wires=range(n_qubits), shots=shots)
+        self.device_name = device_name
+        # Lazy device initialization (only create when needed)
+        self._device = None
 
-        # Projector onto |0...0⟩
-        self.projector = np.zeros((2**n_qubits, 2**n_qubits))
-        self.projector[0, 0] = 1.0
+    @property
+    def device(self):
+        """Lazy device initialization."""
+        if self._device is None:
+            self._device = qml.device(
+                self.device_name, wires=self.n_qubits, shots=self.shots
+            )
+        return self._device
 
     def _build_feature_circuit(self, x):
         """
@@ -44,36 +51,36 @@ class QuantumKernelComputer:
         x : array, shape (n_qubits,)
             Scaled feature vector in [0, π]
         """
-        for layer in range(self.n_layers):
-            # Single-qubit rotations RY(x_j) scaled by layer
-            for j in range(self.n_qubits):
-                qml.RY(x[j] * (layer + 1), wires=j)
+        # Single-qubit rotations RY(x_j)
+        for j in range(self.n_qubits):
+            qml.RY(x[j], wires=j)
 
-            # CNOT entangling chain
+        # Entangling layers
+        for _ in range(self.n_layers):
             for j in range(self.n_qubits - 1):
                 qml.CNOT(wires=[j, j + 1])
 
-    def _overlap_circuit_func(self, x1, x2):
-        """Overlap circuit: U†(x1) U(x2) |0⟩ and measure |0...0⟩."""
+    def _fidelity_circuit(self, x1, x2):
+        """Fidelity circuit: U†(x1) U(x2) |0⟩ measurement."""
         self._build_feature_circuit(x2)
         qml.adjoint(self._build_feature_circuit)(x1)
-        return qml.expval(qml.Hermitian(self.projector, wires=range(self.n_qubits)))
+        # Measure probability of |0...0⟩ state
+        return qml.probs(wires=range(self.n_qubits))
 
     def kernel_entry(self, x1, x2):
         """
         Compute single kernel entry K(x1, x2).
         Fidelity kernel: K(x1,x2) = |⟨φ(x1)|φ(x2)⟩|²
 
-        For statevector (exact), this computes inner product.
-        For shot-based, estimate as overlap probability.
+        For statevector (exact), this computes inner product squared.
         """
-        # Create qnode with current device
-        qnode = qml.QNode(self._overlap_circuit_func, self.device)
-        k_val = qnode(x1, x2)
+        # Create qnode with lazy device initialization
+        qnode = qml.QNode(self._fidelity_circuit, self.device)
+        probs = qnode(x1, x2)
 
-        # Ensure in [0,1] and real, then square for fidelity
-        k_val = np.real(np.clip(k_val, 0.0, 1.0))
-        return k_val**2
+        # Probability of |0...0⟩ is the fidelity squared
+        k_val = probs[0]  # First element is |0...0⟩ state
+        return np.real(np.clip(k_val, 0.0, 1.0))
 
     def build_kernel_matrix(self, X, symmetric=True):
         """
@@ -140,174 +147,137 @@ class LSQSVMSolver:
         """
         self.gamma = gamma
         self.jitter = jitter
-        self.b = None
         self.alpha = None
-        self.K_train = None
+        self.b = None
+        self.X_train = None
+        self.y_train = None
 
-    def fit(self, K_train, y):
+    def fit(self, K, y):
         """
-        Solve LS-SVM linear system for b and α.
+        Solve LS-SVM using dual formulation.
 
-        Matrix equation (from paper):
-        [ 0      y^T       ] [ b   ]   [ 0 ]
-        [ y   K + (1/γ)I  ] [ α ] = [ 1 ]
+        Augmented linear system:
+        [0      y^T    ] [b  ]   [0]
+        [y   K+γ^(-1)I ] [α  ] = [1]
 
         Parameters:
         -----------
-        K_train : array, shape (m, m)
-            Quantum kernel matrix
+        K : array, shape (m, m)
+            Kernel matrix
         y : array, shape (m,)
-            Labels {+1, -1}
+            Labels {-1, +1}
+
+        Returns:
+        --------
+        self
         """
-        m = K_train.shape[0]
-        self.K_train = K_train.copy()
+        m = K.shape[0]
+        y = y.reshape(-1, 1)
 
-        # Enforce PSD: add jitter to diagonal
-        self.K_train += self.jitter * np.eye(m)
-
-        # Add regularization term: K + (1/γ)I
-        reg_matrix = self.K_train + (1.0 / self.gamma) * np.eye(m)
-
-        # Assemble augmented matrix A and vector v
-        # A = [ 0      y^T  ]
-        #     [ y   K + (1/γ)I ]
+        # Build augmented matrix
         A = np.zeros((m + 1, m + 1))
-        A[0, 1:] = y
-        A[1:, 0] = y
-        A[1:, 1:] = reg_matrix
+        A[0, 1:] = y.ravel()
+        A[1:, 0] = y.ravel()
+        A[1:, 1:] = K + np.eye(m) / self.gamma + self.jitter * np.eye(m)
 
-        v = np.zeros(m + 1)
-        v[1:] = 1.0
+        # Build RHS
+        rhs = np.zeros(m + 1)
+        rhs[1:] = 1.0
 
-        # Check conditioning
-        cond_num = np.linalg.cond(A)
-        print(f"Condition number of system: {cond_num:.2e}")
-        if cond_num > 1e12:
-            print("Warning: system is ill-conditioned (cond > 1e12)")
-
-        # Solve with numpy.linalg.solve (LU decomposition)
+        # Solve
         try:
-            z = solve(A, v)
-        except LinAlgError:
-            print("Direct solve failed; using SVD pseudoinverse...")
-            z = np.linalg.pinv(A) @ v
-
-        # Extract b and α
-        self.b = z[0]
-        self.alpha = z[1:]
+            solution = solve(A, rhs, assume_a="sym")
+            self.b = solution[0]
+            self.alpha = solution[1:]
+        except LinAlgError as e:
+            print(f"Linear algebra error: {e}")
+            print(f"Condition number: {np.linalg.cond(A)}")
+            raise
 
         return self
 
     def predict(self, K_test):
         """
-        Predict labels for test set using trained LS-SVM.
+        Predict labels using decision function.
 
-        Decision function: f(x) = α^T K_test + b
-        Prediction: sign(f(x))
+        f(x) = Σ α_i K(x_i, x) + b
 
         Parameters:
         -----------
         K_test : array, shape (m_train, m_test)
-            Kernel matrix between training and test sets
+            Kernel matrix between train and test
 
         Returns:
         --------
-        predictions : array, shape (m_test,)
-            Labels {+1, -1}
+        y_pred : array, shape (m_test,)
+            Predicted labels {-1, +1}
         """
-        if self.alpha is None:
-            raise RuntimeError("Model not fitted. Call fit() first.")
-
-        # Compute decision function
-        f_x = self.alpha @ K_test + self.b
-
-        # Sign function (ties broken to +1)
-        predictions = np.sign(f_x)
-        predictions[predictions == 0] = 1  # Tie-breaking
-
-        return predictions
+        # Decision values
+        decision = K_test.T @ self.alpha + self.b
+        # Sign gives prediction
+        return np.sign(decision).astype(int)
 
     def compute_metrics(self, y_true, y_pred):
         """Compute classification metrics."""
-        acc = accuracy_score(y_true, y_pred)
-        prec = precision_score(y_true, y_pred, pos_label=1, zero_division=0)
-        rec = recall_score(y_true, y_pred, pos_label=1, zero_division=0)
-        f1 = f1_score(y_true, y_pred, pos_label=1, zero_division=0)
+        return {
+            "accuracy": accuracy_score(y_true, y_pred),
+            "precision": precision_score(y_true, y_pred, pos_label=1, zero_division=0),
+            "recall": recall_score(y_true, y_pred, pos_label=1, zero_division=0),
+            "f1": f1_score(y_true, y_pred, pos_label=1, zero_division=0),
+        }
 
-        return {"accuracy": acc, "precision": prec, "recall": rec, "f1": f1}
 
-
-def scale_features_to_quantum(X, feature_range=(0, np.pi)):
+def scale_features_to_quantum(X):
     """
-    Scale features for quantum angle encoding.
-
-    Maps [x_min, x_max] → [feature_range[0], feature_range[1]]
+    Scale features to quantum-compatible range [0, π].
 
     Parameters:
     -----------
-    X : array, shape (m, d)
+    X : array, shape (m, n)
         Feature matrix
-    feature_range : tuple
-        Target range (default [0, π])
 
     Returns:
     --------
-    X_scaled : array, shape (m, d)
-        Scaled features
-    scale_params : dict
-        Dictionary with 'min', 'max' per feature for later use
+    X_scaled : array, shape (m, n)
+        Features scaled to [0, π]
+    scaler_params : dict
+        Scaling parameters for test data
     """
-    min_val = feature_range[0]
-    max_val = feature_range[1]
+    X_min = X.min(axis=0)
+    X_max = X.max(axis=0)
 
-    scale_params = {}
-    X_scaled = X.copy()
+    # Avoid division by zero
+    X_range = X_max - X_min
+    X_range[X_range == 0] = 1.0
 
-    for j in range(X.shape[1]):
-        x_min = X[:, j].min()
-        x_max = X[:, j].max()
+    X_scaled = (X - X_min) / X_range * np.pi
 
-        if x_max == x_min:
-            X_scaled[:, j] = (min_val + max_val) / 2.0
-        else:
-            X_scaled[:, j] = min_val + (X[:, j] - x_min) / (x_max - x_min) * (
-                max_val - min_val
-            )
-
-        scale_params[f"feature_{j}"] = {"min": x_min, "max": x_max}
-
-    return X_scaled, scale_params
+    return X_scaled, {"min": X_min, "max": X_max}
 
 
-def apply_quantum_scaling(X, scale_params, feature_range=(0, np.pi)):
+def apply_quantum_scaling(X, scaler_params):
     """
-    Apply saved scaling to new data (e.g., test set).
+    Apply quantum scaling to new data using existing parameters.
 
     Parameters:
     -----------
-    X : array, shape (m, d)
-    scale_params : dict
-        From scale_features_to_quantum()
-    feature_range : tuple
+    X : array, shape (m, n)
+        Feature matrix
+    scaler_params : dict
+        Scaling parameters from training data
 
     Returns:
     --------
-    X_scaled : array, shape (m, d)
+    X_scaled : array, shape (m, n)
+        Features scaled to [0, π]
     """
-    min_val = feature_range[0]
-    max_val = feature_range[1]
+    X_min = scaler_params["min"]
+    X_max = scaler_params["max"]
+    X_range = X_max - X_min
+    X_range[X_range == 0] = 1.0
 
-    X_scaled = X.copy()
-
-    for j in range(X.shape[1]):
-        x_min = scale_params[f"feature_{j}"]["min"]
-        x_max = scale_params[f"feature_{j}"]["max"]
-
-        if x_max == x_min:
-            X_scaled[:, j] = (min_val + max_val) / 2.0
-        else:
-            X_scaled[:, j] = min_val + (X[:, j] - x_min) / (x_max - x_min) * (
-                max_val - min_val
-            )
+    X_scaled = (X - X_min) / X_range * np.pi
+    # Clip to [0, π] in case test data is outside training range
+    X_scaled = np.clip(X_scaled, 0, np.pi)
 
     return X_scaled
