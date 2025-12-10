@@ -12,7 +12,14 @@ from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_sc
 class QuantumKernelComputer:
     """Computes quantum kernel matrix using PennyLane."""
 
-    def __init__(self, n_qubits, n_layers=1, device_name="default.qubit", shots=None):
+    def __init__(
+        self,
+        n_qubits,
+        n_layers=1,
+        device_name="default.qubit",
+        shots=None,
+        encoding="ry",
+    ):
         """
         Parameters:
         -----------
@@ -24,11 +31,14 @@ class QuantumKernelComputer:
             PennyLane device name
         shots : int or None
             Number of shots (None = statevector/exact)
+        encoding : str
+            Encoding type: 'ry' (default) or 'xyz' (RX+RY+RZ)
         """
         self.n_qubits = n_qubits
         self.n_layers = n_layers
         self.shots = shots
         self.device_name = device_name
+        self.encoding = encoding
         # Lazy device initialization (only create when needed)
         self._device = None
 
@@ -51,9 +61,16 @@ class QuantumKernelComputer:
         x : array, shape (n_qubits,)
             Scaled feature vector in [0, π]
         """
-        # Single-qubit rotations RY(x_j)
-        for j in range(self.n_qubits):
-            qml.RY(x[j], wires=j)
+        if self.encoding == "xyz":
+            # Enhanced encoding: RX + RY + RZ for each qubit
+            for j in range(self.n_qubits):
+                qml.RX(x[j], wires=j)
+                qml.RY(x[j], wires=j)
+                qml.RZ(x[j], wires=j)
+        else:
+            # Standard RY encoding
+            for j in range(self.n_qubits):
+                qml.RY(x[j], wires=j)
 
         # Entangling layers
         for _ in range(self.n_layers):
@@ -136,7 +153,7 @@ class QuantumKernelComputer:
 class LSQSVMSolver:
     """Solve LS-SVM using quantum kernel."""
 
-    def __init__(self, gamma=1.0, jitter=1e-8):
+    def __init__(self, gamma=1.0, jitter=1e-8, use_label_weights=True):
         """
         Parameters:
         -----------
@@ -144,9 +161,13 @@ class LSQSVMSolver:
             Regularization parameter γ (controls margin-error tradeoff)
         jitter : float
             Numerical stability jitter added to diagonal
+        use_label_weights : bool
+            If True, multiply alpha by labels in decision function (standard SVM)
+            If False, use alpha directly (original LS-SVM, causes prediction bias)
         """
         self.gamma = gamma
         self.jitter = jitter
+        self.use_label_weights = use_label_weights
         self.alpha = None
         self.b = None
         self.X_train = None
@@ -157,8 +178,10 @@ class LSQSVMSolver:
         Solve LS-SVM using dual formulation.
 
         Augmented linear system:
-        [0      y^T    ] [b  ]   [0]
-        [y   K+γ^(-1)I ] [α  ] = [1]
+        [0      y^T       ] [b  ]   [0]
+        [y   Ω+γ^(-1)I    ] [α  ] = [1]
+
+        Where Ω_ij = y_i * y_j * K_ij
 
         Parameters:
         -----------
@@ -174,11 +197,18 @@ class LSQSVMSolver:
         m = K.shape[0]
         y = y.reshape(-1, 1)
 
+        # Store training labels for use in prediction
+        self.y_train = y.ravel()
+
+        # Construct Omega matrix: Omega_ij = y_i * y_j * K_ij
+        # This is crucial for the classification formulation
+        Omega = K * (y @ y.T)
+
         # Build augmented matrix
         A = np.zeros((m + 1, m + 1))
         A[0, 1:] = y.ravel()
         A[1:, 0] = y.ravel()
-        A[1:, 1:] = K + np.eye(m) / self.gamma + self.jitter * np.eye(m)
+        A[1:, 1:] = Omega + np.eye(m) / self.gamma + self.jitter * np.eye(m)
 
         # Build RHS
         rhs = np.zeros(m + 1)
@@ -200,7 +230,8 @@ class LSQSVMSolver:
         """
         Predict labels using decision function.
 
-        f(x) = Σ α_i K(x_i, x) + b
+        f(x) = Σ α_i * y_i * K(x_i, x) + b  (if use_label_weights=True)
+        f(x) = Σ α_i * K(x_i, x) + b         (if use_label_weights=False)
 
         Parameters:
         -----------
@@ -212,8 +243,14 @@ class LSQSVMSolver:
         y_pred : array, shape (m_test,)
             Predicted labels {-1, +1}
         """
-        # Decision values
-        decision = K_test.T @ self.alpha + self.b
+        if self.use_label_weights:
+            # Standard SVM formulation: multiply alpha by training labels
+            alpha_weighted = self.alpha * self.y_train
+            decision = K_test.T @ alpha_weighted + self.b
+        else:
+            # Original LS-SVM (can cause prediction bias)
+            decision = K_test.T @ self.alpha + self.b
+
         # Sign gives prediction
         return np.sign(decision).astype(int)
 
