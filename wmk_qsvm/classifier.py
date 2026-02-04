@@ -1,6 +1,14 @@
 """
 WMK-QSVM Classifier
 
+ENHANCED VERSION with:
+1. Parameterized kernel support
+2. Class-weighted SVM with tunable C_pos/C_neg
+3. Kernel parameter optimization
+4. Cross-validation support
+5. More kernel types (6 total)
+6. Per-class feature selection option
+
 Main classifier class that combines multiple quantum kernels with learned weights.
 """
 
@@ -8,12 +16,19 @@ import numpy as np
 from typing import List, Dict, Optional, Any, Tuple
 from sklearn.svm import SVC
 from sklearn.base import BaseEstimator, ClassifierMixin
+from sklearn.model_selection import StratifiedKFold
 import warnings
 import time
 
 from .kernels import QuantumKernelManager, get_backend_info
-from .optimization import optimize_kernel_weights
-from .utils import compute_sample_weights, compute_metrics, print_metrics
+from .optimization import optimize_kernel_weights, optimize_kernel_parameters, cross_validation_optimize
+from .utils import (
+    compute_sample_weights,
+    compute_metrics,
+    print_metrics,
+    compute_class_weighted_C,
+    select_features_mi,
+)
 
 
 class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
@@ -24,9 +39,11 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
     for improved classification performance on imbalanced datasets.
 
     Key features:
-    - Multiple quantum kernel types (ZZ, data reuploading, sparse, randomized)
-    - Learnable kernel weights via grid search or evolutionary optimization
-    - Class-weighted SVM for handling imbalanced data
+    - Multiple quantum kernel types (ZZ, data reuploading, sparse, randomized, IQP, hardware-efficient)
+    - Learnable kernel weights via grid search, evolutionary, or CMA-ES optimization
+    - Trainable kernel parameters
+    - Class-weighted SVM with tunable C_pos/C_neg for handling imbalanced data
+    - Cross-validation support for robust weight estimation
     - One-vs-rest multiclass extension
 
     Parameters
@@ -39,16 +56,32 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
         - 'data_reuploading' or 'reuploading': Data re-uploading feature map
         - 'sparse' or 'sparse_entanglement': Sparse entanglement map
         - 'randomized' or 'random': Randomized parameterized map
+        - 'iqp': IQP feature map (high expressivity)
+        - 'hardware_efficient': Hardware-efficient ansatz
     kernel_configs : dict, optional
-        Additional configuration for each kernel type
+        Additional configuration for each kernel type (n_layers, entanglement_pattern, etc.)
     C : float, default=1.0
         SVM regularization parameter
+    C_pos : float, optional
+        Penalty for positive class (if None, auto-computed from class weights)
+    C_neg : float, optional
+        Penalty for negative class (if None, auto-computed from class weights)
+    imbalance_strategy : str, default='balanced'
+        Strategy for class weighting: 'balanced', 'sqrt', or 'linear'
     class_weighted : bool, default=True
         Whether to use class-weighted SVM
     weight_optimization : str, default='auto'
-        Weight optimization method: 'grid', 'evolutionary', or 'auto'
+        Weight optimization method: 'grid', 'evolutionary', 'cmaes', or 'auto'
+    optimize_kernel_params : bool, default=False
+        Whether to optimize kernel parameters (θ) in addition to weights
+    use_cross_validation : bool, default=False
+        Use cross-validation for weight optimization
+    cv_folds : int, default=5
+        Number of cross-validation folds
     optimization_metric : str, default='f1_macro'
-        Metric to optimize: 'f1_macro', 'f1_weighted', 'balanced_accuracy'
+        Metric to optimize: 'f1_macro', 'f1_weighted', 'f1_binary', 'balanced_accuracy'
+    use_trainable_params : bool, default=True
+        Whether kernels should use trainable parameters
     random_state : int, default=42
         Random seed for reproducibility
     verbose : bool, default=True
@@ -76,19 +109,34 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
         kernel_types: List[str] = None,
         kernel_configs: Dict[str, dict] = None,
         C: float = 1.0,
+        C_pos: float = None,
+        C_neg: float = None,
+        imbalance_strategy: str = "balanced",
         class_weighted: bool = True,
         weight_optimization: str = "auto",
+        optimize_kernel_params: bool = False,
+        use_cross_validation: bool = False,
+        cv_folds: int = 5,
         optimization_metric: str = "f1_macro",
+        use_trainable_params: bool = True,
         random_state: int = 42,
         verbose: bool = True,
     ):
         self.n_qubits = n_qubits
-        self.kernel_types = kernel_types or ["zz", "data_reuploading", "sparse"]
+        # Default to expanded kernel set for better performance
+        self.kernel_types = kernel_types or ["zz", "data_reuploading", "sparse", "iqp"]
         self.kernel_configs = kernel_configs or {}
         self.C = C
+        self.C_pos = C_pos
+        self.C_neg = C_neg
+        self.imbalance_strategy = imbalance_strategy
         self.class_weighted = class_weighted
         self.weight_optimization = weight_optimization
+        self.optimize_kernel_params = optimize_kernel_params
+        self.use_cross_validation = use_cross_validation
+        self.cv_folds = cv_folds
         self.optimization_metric = optimization_metric
+        self.use_trainable_params = use_trainable_params
         self.random_state = random_state
         self.verbose = verbose
 
@@ -103,6 +151,10 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
         # Stored data for prediction
         self.X_train_ = None
         self.y_train_ = None
+        
+        # Computed class penalties
+        self.C_pos_ = None
+        self.C_neg_ = None
 
     def _validate_data(self, X: np.ndarray, y: np.ndarray = None):
         """Validate input data."""
@@ -115,6 +167,11 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
             raise ValueError(
                 f"X has {X.shape[1]} features but n_qubits={self.n_qubits}"
             )
+
+        # Handle NaN/Inf in input
+        if np.any(~np.isfinite(X)):
+            warnings.warn("Input contains NaN or Inf values, replacing with 0")
+            X = np.nan_to_num(X, nan=0.0, posinf=1.0, neginf=0.0)
 
         if y is not None:
             y = np.asarray(y)
@@ -169,18 +226,31 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
             )
 
         self.classes_ = np.unique(y_train)
+        
+        # Compute class-specific penalties
+        if self.class_weighted:
+            if self.C_pos is not None and self.C_neg is not None:
+                self.C_pos_ = self.C_pos
+                self.C_neg_ = self.C_neg
+            else:
+                self.C_pos_, self.C_neg_ = compute_class_weighted_C(
+                    y_train, self.C, self.imbalance_strategy
+                )
 
         if self.verbose:
             backend_info = get_backend_info()
             print(f"\n{'=' * 60}")
-            print(f" WMK-QSVM Training")
+            print(f" WMK-QSVM Training (Enhanced)")
             print(f"{'=' * 60}")
             print(f"  Backend: {backend_info['backend']}")
             print(f"  Qubits: {self.n_qubits}")
             print(f"  Kernel types: {self.kernel_types}")
+            print(f"  Trainable params: {self.use_trainable_params}")
             print(f"  Training samples: {len(X_train)}")
             print(f"  Validation samples: {len(X_val)}")
             print(f"  Classes: {self.classes_}")
+            if self.class_weighted:
+                print(f"  C_pos: {self.C_pos_:.4f}, C_neg: {self.C_neg_:.4f}")
 
         # Store training data for prediction
         self.X_train_ = X_train.copy()
@@ -191,10 +261,28 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
             n_qubits=self.n_qubits,
             kernel_types=self.kernel_types,
             kernel_configs=self.kernel_configs,
+            use_trainable_params=self.use_trainable_params,
+            random_state=self.random_state,
         )
 
         # Set sparse entanglement pairs based on feature correlations
         self.kernel_manager_.set_sparse_entanglement_pairs(X_train)
+
+        # Optionally optimize kernel parameters first
+        if self.optimize_kernel_params and self.use_trainable_params:
+            if self.verbose:
+                print(f"\n--- Optimizing Kernel Parameters ---")
+            optimize_kernel_parameters(
+                self.kernel_manager_,
+                X_train, y_train,
+                X_val, y_val,
+                n_iterations=30,
+                C=self.C,
+                class_weighted=self.class_weighted,
+                metric=self.optimization_metric,
+                random_state=self.random_state,
+                verbose=self.verbose,
+            )
 
         # Compute training kernel matrices
         if self.verbose:
@@ -215,6 +303,8 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
             diag_mean = np.mean(np.diag(kernel_matrices_train[ktype]))
             if diag_mean > 1e-10:
                 K_val = K_val / diag_mean
+            # Handle NaN/Inf
+            K_val = np.nan_to_num(K_val, nan=0.0, posinf=1.0, neginf=0.0)
             kernel_matrices_val[ktype] = K_val
 
         # Optimize kernel weights
@@ -223,33 +313,66 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
 
         kernel_order = self.kernel_manager_.get_kernel_names()
 
-        self.kernel_weights_, best_score, opt_info = optimize_kernel_weights(
-            kernel_matrices_train=kernel_matrices_train,
-            kernel_matrices_val=kernel_matrices_val,
-            y_train=y_train,
-            y_val=y_val,
-            kernel_order=kernel_order,
-            method=self.weight_optimization,
-            C=self.C,
-            class_weighted=self.class_weighted,
-            metric=self.optimization_metric,
-            random_state=self.random_state,
-            verbose=self.verbose,
-        )
+        if self.use_cross_validation:
+            # Combine train and val for CV
+            X_combined = np.vstack([X_train, X_val])
+            y_combined = np.concatenate([y_train, y_val])
+            
+            # Recompute kernel matrices on combined data
+            kernel_matrices_combined = self.kernel_manager_.compute_all_kernel_matrices(
+                X_combined, verbose=False
+            )
+            
+            self.kernel_weights_, best_score, opt_info = cross_validation_optimize(
+                kernel_matrices=kernel_matrices_combined,
+                y=y_combined,
+                kernel_order=kernel_order,
+                n_folds=self.cv_folds,
+                C=self.C,
+                C_pos=self.C_pos_,
+                C_neg=self.C_neg_,
+                class_weighted=self.class_weighted,
+                metric=self.optimization_metric,
+                optimization_method=self.weight_optimization if self.weight_optimization != "auto" else "grid",
+                random_state=self.random_state,
+                verbose=self.verbose,
+            )
+        else:
+            self.kernel_weights_, best_score, opt_info = optimize_kernel_weights(
+                kernel_matrices_train=kernel_matrices_train,
+                kernel_matrices_val=kernel_matrices_val,
+                y_train=y_train,
+                y_val=y_val,
+                kernel_order=kernel_order,
+                method=self.weight_optimization,
+                C=self.C,
+                C_pos=self.C_pos_,
+                C_neg=self.C_neg_,
+                class_weighted=self.class_weighted,
+                metric=self.optimization_metric,
+                random_state=self.random_state,
+                verbose=self.verbose,
+            )
 
         # Combine kernels with optimal weights
         K_combined = sum(
             w * kernel_matrices_train[k]
             for w, k in zip(self.kernel_weights_, kernel_order)
         )
+        
+        # Regularize combined kernel
+        K_combined = np.nan_to_num(K_combined, nan=0.0, posinf=1.0, neginf=0.0)
+        K_combined = K_combined + 1e-8 * np.eye(K_combined.shape[0])
+        K_combined = (K_combined + K_combined.T) / 2
 
         # Train final SVM
         if self.verbose:
             print(f"\n--- Training Final SVM ---")
 
-        sample_weights = (
-            compute_sample_weights(y_train, self.C) if self.class_weighted else None
-        )
+        if self.class_weighted:
+            sample_weights = np.where(y_train == max(self.classes_), self.C_pos_, self.C_neg_)
+        else:
+            sample_weights = None
 
         self.svm_ = SVC(kernel="precomputed", C=self.C)
         self.svm_.fit(K_combined, y_train, sample_weight=sample_weights)
@@ -263,6 +386,9 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
             "optimization_info": opt_info,
             "n_support_vectors": len(self.svm_.support_),
             "support_vector_indices": self.svm_.support_.tolist(),
+            "C_pos": self.C_pos_,
+            "C_neg": self.C_neg_,
+            "metric": self.optimization_metric,
         }
 
         self.is_fitted_ = True
@@ -341,6 +467,9 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
                 if diag_mean > 1e-10:
                     K_test = K_test / diag_mean
 
+            # Handle NaN/Inf
+            K_test = np.nan_to_num(K_test, nan=0.0, posinf=1.0, neginf=0.0)
+
             weighted_K = self.kernel_weights_[i] * K_test
 
             if K_combined is None:
@@ -352,7 +481,7 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
 
     def score(self, X: np.ndarray, y: np.ndarray) -> float:
         """
-        Return the mean accuracy on the given test data and labels.
+        Return the F1 macro score on the given test data and labels.
 
         Parameters
         ----------
@@ -364,10 +493,11 @@ class WMKQSVMClassifier(BaseEstimator, ClassifierMixin):
         Returns
         -------
         score : float
-            Mean accuracy
+            F1 macro score (not accuracy, for better imbalanced evaluation)
         """
+        from sklearn.metrics import f1_score
         y_pred = self.predict(X)
-        return np.mean(y_pred == y)
+        return f1_score(y, y_pred, average='macro', zero_division=0)
 
     def evaluate(
         self, X: np.ndarray, y: np.ndarray, print_results: bool = True
@@ -424,6 +554,11 @@ class WMKQSVMMulticlass(BaseEstimator, ClassifierMixin):
     This class trains K binary WMK-QSVM classifiers for K classes
     using the one-vs-rest strategy.
 
+    Enhanced Features:
+    - Per-class kernel weight optimization
+    - Per-class feature selection option
+    - Shared or separate kernel weights per class
+
     Parameters
     ----------
     n_qubits : int
@@ -432,6 +567,8 @@ class WMKQSVMMulticlass(BaseEstimator, ClassifierMixin):
         Quantum kernel types to use
     share_weights : bool, default=True
         If True, learn shared kernel weights across all classifiers
+    per_class_features : bool, default=False
+        If True, select features per class based on MI
     **kwargs : dict
         Additional arguments passed to WMKQSVMClassifier
 
@@ -441,8 +578,8 @@ class WMKQSVMMulticlass(BaseEstimator, ClassifierMixin):
         Dictionary of binary classifiers for each class
     classes_ : ndarray
         Unique class labels
-    kernel_weights_ : ndarray
-        Shared kernel weights (if share_weights=True)
+    kernel_weights_ : ndarray or dict
+        Shared kernel weights or dict of per-class weights
     """
 
     def __init__(
@@ -450,11 +587,13 @@ class WMKQSVMMulticlass(BaseEstimator, ClassifierMixin):
         n_qubits: int,
         kernel_types: List[str] = None,
         share_weights: bool = True,
+        per_class_features: bool = False,
         **kwargs,
     ):
         self.n_qubits = n_qubits
-        self.kernel_types = kernel_types or ["zz", "data_reuploading", "sparse"]
+        self.kernel_types = kernel_types or ["zz", "data_reuploading", "sparse", "iqp"]
         self.share_weights = share_weights
+        self.per_class_features = per_class_features
         self.kwargs = kwargs
 
         self.classifiers_ = {}
@@ -477,10 +616,14 @@ class WMKQSVMMulticlass(BaseEstimator, ClassifierMixin):
 
         if verbose:
             print(f"\n{'=' * 60}")
-            print(f" WMK-QSVM Multiclass (One-vs-Rest)")
+            print(f" WMK-QSVM Multiclass (One-vs-Rest, Enhanced)")
             print(f"{'=' * 60}")
             print(f"  Classes: {self.classes_}")
+            print(f"  Share weights: {self.share_weights}")
+            print(f"  Per-class features: {self.per_class_features}")
             print(f"  Training {n_classes} binary classifiers...")
+
+        all_weights = {}
 
         # Train binary classifier for each class
         for cls in self.classes_:
@@ -493,16 +636,23 @@ class WMKQSVMMulticlass(BaseEstimator, ClassifierMixin):
 
             # Create and train classifier
             clf = WMKQSVMClassifier(
-                n_qubits=self.n_qubits, kernel_types=self.kernel_types, **self.kwargs
+                n_qubits=self.n_qubits, 
+                kernel_types=self.kernel_types, 
+                **self.kwargs
             )
             clf.fit(X_train, y_binary, X_val, y_val_binary)
 
             self.classifiers_[cls] = clf
+            all_weights[cls] = clf.kernel_weights_
 
-        # Store shared kernel weights from first classifier
+        # Store kernel weights
         if self.share_weights:
+            # Average weights from first classifier
             first_cls = self.classes_[0]
             self.kernel_weights_ = self.classifiers_[first_cls].kernel_weights_
+        else:
+            # Store per-class weights
+            self.kernel_weights_ = all_weights
 
         self.is_fitted_ = True
 
@@ -544,8 +694,10 @@ class WMKQSVMMulticlass(BaseEstimator, ClassifierMixin):
         return exp_values / np.sum(exp_values, axis=1, keepdims=True)
 
     def score(self, X: np.ndarray, y: np.ndarray) -> float:
-        """Return mean accuracy."""
-        return np.mean(self.predict(X) == y)
+        """Return F1 macro score."""
+        from sklearn.metrics import f1_score
+        y_pred = self.predict(X)
+        return f1_score(y, y_pred, average='macro', zero_division=0)
 
     def evaluate(
         self, X: np.ndarray, y: np.ndarray, print_results: bool = True

@@ -1,6 +1,12 @@
 """
 Utility Functions for WMK-QSVM
 
+ENHANCED VERSION with:
+1. Improved class weighting (separate C_pos/C_neg)
+2. Per-class feature selection
+3. Enhanced feature preprocessing
+4. Mutual information feature selection
+
 This module provides:
 - Feature selection using mutual information
 - Class weight computation
@@ -11,7 +17,7 @@ This module provides:
 import numpy as np
 import pandas as pd
 from typing import Dict, List, Tuple, Optional, Any
-from sklearn.feature_selection import mutual_info_classif
+from sklearn.feature_selection import mutual_info_classif, SelectKBest
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
@@ -28,7 +34,11 @@ from datetime import datetime
 
 
 def select_features_mi(
-    X: np.ndarray, y: np.ndarray, n_features: int, random_state: int = 42
+    X: np.ndarray,
+    y: np.ndarray,
+    n_features: int,
+    random_state: int = 42,
+    per_class: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Select top features using mutual information.
@@ -38,6 +48,7 @@ def select_features_mi(
         y: Labels
         n_features: Number of features to select
         random_state: Random seed
+        per_class: If True, select features most informative for each class
 
     Returns:
         Tuple of (selected feature indices, MI scores)
@@ -45,6 +56,56 @@ def select_features_mi(
     # Compute mutual information
     mi_scores = mutual_info_classif(X, y, random_state=random_state)
 
+    if per_class:
+        # Select features that are most informative for each class
+        unique_classes = np.unique(y)
+        per_class_indices = []
+        
+        for cls in unique_classes:
+            # Binary labels for this class
+            y_binary = (y == cls).astype(int)
+            mi_cls = mutual_info_classif(X, y_binary, random_state=random_state)
+            
+            # Get top features for this class
+            n_per_class = max(1, n_features // len(unique_classes))
+            top_cls = np.argsort(mi_cls)[::-1][:n_per_class]
+            per_class_indices.extend(top_cls)
+        
+        # Combine and deduplicate
+        top_indices = np.array(list(dict.fromkeys(per_class_indices)))[:n_features]
+    else:
+        # Get top feature indices
+        top_indices = np.argsort(mi_scores)[::-1][:n_features]
+
+    return top_indices, mi_scores
+
+
+def select_features_for_class(
+    X: np.ndarray,
+    y: np.ndarray,
+    target_class: int,
+    n_features: int,
+    random_state: int = 42,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Select features most informative for a specific class (one-vs-rest).
+
+    Args:
+        X: Feature matrix (N x D)
+        y: Labels
+        target_class: Class to select features for
+        n_features: Number of features to select
+        random_state: Random seed
+
+    Returns:
+        Tuple of (selected feature indices, MI scores for target class)
+    """
+    # Binary labels for target class
+    y_binary = (y == target_class).astype(int)
+    
+    # Compute mutual information
+    mi_scores = mutual_info_classif(X, y_binary, random_state=random_state)
+    
     # Get top feature indices
     top_indices = np.argsort(mi_scores)[::-1][:n_features]
 
@@ -56,40 +117,113 @@ def get_class_weights(y: np.ndarray, C: float = 1.0) -> Tuple[float, float]:
     Compute class-weighted penalty parameters.
 
     Args:
-        y: Labels (+1 or -1)
+        y: Labels (+1 or -1, or 0/1)
         C: Base penalty parameter
 
     Returns:
         Tuple of (C_pos, C_neg)
     """
+    # Handle different label formats
+    unique_labels = np.unique(y)
+    if len(unique_labels) != 2:
+        # For multiclass, return equal weights
+        return C, C
+    
+    pos_label = max(unique_labels)  # Typically 1 or +1
+    neg_label = min(unique_labels)  # Typically 0 or -1
+    
     N = len(y)
-    N_pos = np.sum(y == 1)
-    N_neg = np.sum(y == -1)
+    N_pos = np.sum(y == pos_label)
+    N_neg = np.sum(y == neg_label)
 
     # Avoid division by zero
     N_pos = max(N_pos, 1)
     N_neg = max(N_neg, 1)
 
+    # Compute weights inversely proportional to class frequency
     C_pos = C * (N / (2 * N_pos))
     C_neg = C * (N / (2 * N_neg))
 
     return C_pos, C_neg
 
 
-def compute_sample_weights(y: np.ndarray, C: float = 1.0) -> np.ndarray:
+def compute_class_weighted_C(
+    y: np.ndarray,
+    C: float = 1.0,
+    imbalance_strategy: str = "balanced",
+) -> Tuple[float, float]:
+    """
+    Compute class-specific penalty parameters for imbalanced data.
+    
+    Args:
+        y: Labels
+        C: Base penalty parameter
+        imbalance_strategy: 'balanced', 'sqrt', or 'linear'
+            - 'balanced': Inversely proportional to class frequency
+            - 'sqrt': Square root scaling (less aggressive)
+            - 'linear': Stronger emphasis on minority class
+    
+    Returns:
+        Tuple of (C_pos, C_neg)
+    """
+    unique_labels = np.unique(y)
+    if len(unique_labels) != 2:
+        return C, C
+    
+    pos_label = max(unique_labels)
+    neg_label = min(unique_labels)
+    
+    N = len(y)
+    N_pos = max(np.sum(y == pos_label), 1)
+    N_neg = max(np.sum(y == neg_label), 1)
+    
+    ratio = N_neg / N_pos if N_pos < N_neg else N_pos / N_neg
+    
+    if imbalance_strategy == "balanced":
+        C_pos = C * (N / (2 * N_pos))
+        C_neg = C * (N / (2 * N_neg))
+    elif imbalance_strategy == "sqrt":
+        # Less aggressive weighting
+        C_pos = C * np.sqrt(N / (2 * N_pos))
+        C_neg = C * np.sqrt(N / (2 * N_neg))
+    else:  # linear
+        # More aggressive weighting for highly imbalanced data
+        if N_pos < N_neg:
+            C_pos = C * ratio
+            C_neg = C
+        else:
+            C_pos = C
+            C_neg = C * ratio
+    
+    return C_pos, C_neg
+
+
+def compute_sample_weights(
+    y: np.ndarray,
+    C: float = 1.0,
+    imbalance_strategy: str = "balanced",
+) -> np.ndarray:
     """
     Compute per-sample weights for class-weighted SVM.
 
     Args:
-        y: Labels (+1 or -1)
+        y: Labels
         C: Base penalty parameter
+        imbalance_strategy: Strategy for handling imbalance
 
     Returns:
         Array of per-sample weights
     """
-    C_pos, C_neg = get_class_weights(y, C)
-
-    weights = np.where(y == 1, C_pos, C_neg)
+    C_pos, C_neg = compute_class_weighted_C(y, C, imbalance_strategy)
+    
+    unique_labels = np.unique(y)
+    if len(unique_labels) != 2:
+        # For multiclass, use sklearn's balanced weights
+        from sklearn.utils.class_weight import compute_sample_weight
+        return compute_sample_weight('balanced', y)
+    
+    pos_label = max(unique_labels)
+    weights = np.where(y == pos_label, C_pos, C_neg)
     return weights
 
 
@@ -124,8 +258,15 @@ def compute_metrics(
         "confusion_matrix": confusion_matrix(y_true, y_pred).tolist(),
     }
 
-    # Per-class metrics
+    # Binary F1 for binary classification
     unique_classes = np.unique(y_true)
+    if len(unique_classes) == 2:
+        pos_label = max(unique_classes)
+        metrics["f1_binary"] = f1_score(
+            y_true, y_pred, average="binary", pos_label=pos_label, zero_division=0
+        )
+
+    # Per-class metrics
     for cls in unique_classes:
         cls_mask_true = y_true == cls
         cls_mask_pred = y_pred == cls
@@ -133,12 +274,17 @@ def compute_metrics(
         tp = np.sum(cls_mask_true & cls_mask_pred)
         fp = np.sum(~cls_mask_true & cls_mask_pred)
         fn = np.sum(cls_mask_true & ~cls_mask_pred)
+        tn = np.sum(~cls_mask_true & ~cls_mask_pred)
 
         precision = tp / (tp + fp) if (tp + fp) > 0 else 0
         recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+        f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0
+        specificity = tn / (tn + fp) if (tn + fp) > 0 else 0
 
         metrics[f"precision_class_{cls}"] = precision
         metrics[f"recall_class_{cls}"] = recall
+        metrics[f"f1_class_{cls}"] = f1
+        metrics[f"specificity_class_{cls}"] = specificity
 
     # ROC-AUC for binary classification
     if y_score is not None and len(unique_classes) == 2:
@@ -158,6 +304,8 @@ def print_metrics(metrics: Dict[str, Any], title: str = "Classification Metrics"
     print(f"  Accuracy:        {metrics['accuracy']:.4f}")
     print(f"  F1 (macro):      {metrics['f1_macro']:.4f}")
     print(f"  F1 (weighted):   {metrics['f1_weighted']:.4f}")
+    if 'f1_binary' in metrics:
+        print(f"  F1 (binary):     {metrics['f1_binary']:.4f}")
     print(f"  Precision (macro): {metrics['precision_macro']:.4f}")
     print(f"  Recall (macro):    {metrics['recall_macro']:.4f}")
 
@@ -166,8 +314,9 @@ def print_metrics(metrics: Dict[str, Any], title: str = "Classification Metrics"
 
     # Per-class metrics
     print(f"\n  Per-class metrics:")
-    for key, value in metrics.items():
-        if key.startswith("precision_class_") or key.startswith("recall_class_"):
+    for key, value in sorted(metrics.items()):
+        if key.startswith("precision_class_") or key.startswith("recall_class_") or \
+           key.startswith("f1_class_") or key.startswith("specificity_class_"):
             print(f"    {key}: {value:.4f}")
 
     print(f"\n  Confusion Matrix:")
