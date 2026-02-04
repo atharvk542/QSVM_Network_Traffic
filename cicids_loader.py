@@ -265,6 +265,8 @@ def load_cicids_data(
     test_ratio: float = 0.2,
     binary: bool = True,
     balance_classes: bool = True,
+    stratify_attack_types: bool = False,
+    attack_families: Optional[List[str]] = None,
     random_state: int = 42,
     verbose: bool = True,
 ) -> Dict[str, Any]:
@@ -287,6 +289,8 @@ def load_cicids_data(
         test_ratio: Ratio of data for testing
         binary: If True, use binary classification
         balance_classes: If True, balance classes in sampling
+        stratify_attack_types: If True, sample equal counts per attack family (train-time)
+        attack_families: List of attack families to include when stratifying
         random_state: Random seed
         verbose: Print progress
 
@@ -305,7 +309,15 @@ def load_cicids_data(
     df_raw = load_cicids_raw(data_path, verbose)
 
     # Preprocess
-    df, prep_info = preprocess_cicids(df_raw, binary, verbose)
+    # If stratifying by attack type, load attack categories first
+    if stratify_attack_types:
+        df, prep_info = preprocess_cicids(df_raw, binary=False, verbose=verbose)
+        if binary:
+            df["binary_label"] = df["Label"].apply(
+                lambda x: -1 if "BENIGN" in str(x).upper() else 1
+            )
+    else:
+        df, prep_info = preprocess_cicids(df_raw, binary, verbose)
 
     # Get feature columns
     label_col = "binary_label" if binary else "attack_category"
@@ -315,8 +327,32 @@ def load_cicids_data(
 
     # Sample data
     if max_samples and len(df) > max_samples:
-        if balance_classes:
-            # Stratified sampling
+        if stratify_attack_types:
+            # Stratified sampling by attack family + normal
+            if attack_families is None:
+                attack_families = ["dos", "port_scan", "web_attack", "infiltration"]
+            families = ["normal"] + attack_families
+
+            n_per_family = max_samples // len(families)
+            sampled_parts = []
+            for fam in families:
+                fam_df = df[df["attack_category"] == fam]
+                if len(fam_df) == 0:
+                    continue
+                sampled_parts.append(
+                    fam_df.sample(min(len(fam_df), n_per_family), random_state=random_state)
+                )
+            if len(sampled_parts) == 0:
+                df_sampled = df.sample(max_samples, random_state=random_state)
+            else:
+                df_sampled = pd.concat(sampled_parts, ignore_index=True)
+                df_sampled = df_sampled.sample(len(df_sampled), random_state=random_state).reset_index(drop=True)
+
+            if verbose:
+                print("\n  Stratified sampling by attack family:")
+                print(df_sampled["attack_category"].value_counts())
+        elif balance_classes:
+            # Stratified sampling by label
             n_per_class = max_samples // df[label_col].nunique()
             df_sampled = (
                 df.groupby(label_col, group_keys=False)

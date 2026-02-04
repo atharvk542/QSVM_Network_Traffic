@@ -1,0 +1,27 @@
+# QSVM Network Traffic Classification
+# Requirements for Ensemble QSVM on CIC-IDS-2017
+
+# Core scientific computing
+numpy>=1.21.0
+pandas>=1.3.0
+scipy>=1.7.0
+
+# Machine learning
+scikit-learn>=1.0.0
+
+# Quantum computing simulation
+qulacs>=0.5.0
+
+# Parallel processing
+joblib>=1.1.0
+
+# Progress bars
+tqdm>=4.62.0
+
+# Jupyter notebook support
+jupyter>=1.0.0
+ipykernel>=6.0.0
+
+# Visualization (notebook results)
+matplotlib>=3.5.0
+seaborn>=0.12.0
