@@ -11,7 +11,7 @@ from qulacs import QuantumCircuit, QuantumState
 from joblib import Parallel, delayed
 import multiprocessing
 from tqdm import tqdm
-from wmk_qsvm.cicids_loader import load_cicids_data
+from cicids_loader import load_cicids_data
 
 
 class ZZFeatureMapQulacs:
