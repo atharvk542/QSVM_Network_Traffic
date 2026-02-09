@@ -490,13 +490,6 @@ def run_ensemble_qsvm(
     print("="*60)
     print("IMPROVED ENSEMBLE QSVM FOR CIC-IDS-2017")
     print("="*60)
-    print("\nImprovements applied:")
-    print("  1. Reduced ensemble from 6 to 4 groups (dropped weak learners)")
-    print("  2. Z-score normalized QSVM decision scores")
-    print("  3. Precision-biased thresholding with F_beta and FP-weighted loss")
-    print("  4. Conditional pruning near decision boundary")
-    print("  5. Attack-type stratified sampling (train-time only)")
-    print("="*60)
     
     data = load_cicids_data(
         data_path=data_path,
@@ -549,7 +542,7 @@ def run_ensemble_qsvm(
     print(classification_report(y_test, y_pred, target_names=['Normal', 'Attack']))
     
     print("\n" + "="*60)
-    print(f"Baseline (paper): 94.40%")
+    print(f"Baseline: 94.40%")
     print(f"Your result: {results['f1']*100:.2f}%")
     print(f"Gap: {results['f1']*100 - 94.40:.2f}%")
     print("="*60)
