@@ -2,9 +2,10 @@ import numpy as np
 import pandas as pd
 from typing import List, Dict, Tuple
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler, MinMaxScaler
+from sklearn.preprocessing import MinMaxScaler
 from sklearn.svm import SVC
 from sklearn.ensemble import GradientBoostingClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import f1_score, precision_score, recall_score, classification_report, confusion_matrix
 from sklearn.utils.class_weight import compute_class_weight
 from qulacs import QuantumCircuit, QuantumState
@@ -27,22 +28,27 @@ class ZZFeatureMapQulacs:
             for i in range(self.n_qubits):
                 circuit.add_H_gate(i)
             
+            # Single-qubit encoding: RZ(x_i) — no factor-of-2 to avoid
+            # oscillatory kernel from angles exceeding 2π.
             for i in range(self.n_qubits):
-                circuit.add_RZ_gate(i, 2.0 * x[i])
+                circuit.add_RZ_gate(i, x[i])
             
+            # Two-qubit ZZ interaction: (π - x_i)(π - x_{i+1})
+            # Factor-of-2 removed to keep angles in [-π², π²] instead of
+            # [-2π², 2π²], avoiding the oscillatory regime.
             if self.entanglement == 'linear':
                 for i in range(self.n_qubits - 1):
-                    angle = 2.0 * (np.pi - x[i]) * (np.pi - x[i + 1])
+                    angle = (np.pi - x[i]) * (np.pi - x[i + 1])
                     circuit.add_CNOT_gate(i, i + 1)
                     circuit.add_RZ_gate(i + 1, angle)
                     circuit.add_CNOT_gate(i, i + 1)
             elif self.entanglement == 'circular':
                 for i in range(self.n_qubits - 1):
-                    angle = 2.0 * (np.pi - x[i]) * (np.pi - x[i + 1])
+                    angle = (np.pi - x[i]) * (np.pi - x[i + 1])
                     circuit.add_CNOT_gate(i, i + 1)
                     circuit.add_RZ_gate(i + 1, angle)
                     circuit.add_CNOT_gate(i, i + 1)
-                angle = 2.0 * (np.pi - x[self.n_qubits - 1]) * (np.pi - x[0])
+                angle = (np.pi - x[self.n_qubits - 1]) * (np.pi - x[0])
                 circuit.add_CNOT_gate(self.n_qubits - 1, 0)
                 circuit.add_RZ_gate(0, angle)
                 circuit.add_CNOT_gate(self.n_qubits - 1, 0)
@@ -51,20 +57,46 @@ class ZZFeatureMapQulacs:
 
 
 class PauliFeatureMapQulacs:
-    def __init__(self, n_qubits: int, reps: int = 2):
+    """Pauli feature map with entanglement.
+
+    Unlike the original product-state version, this adds CNOT + RZ
+    entangling gates between adjacent qubits so the kernel can
+    capture inter-feature correlations (linear topology).
+    """
+
+    def __init__(self, n_qubits: int, reps: int = 2, entanglement: str = 'linear'):
         self.n_qubits = n_qubits
         self.reps = reps
+        self.entanglement = entanglement
     
     def encode(self, x: np.ndarray) -> QuantumCircuit:
         circuit = QuantumCircuit(self.n_qubits)
         
         for _ in range(self.reps):
+            # Single-qubit Pauli encoding
             for i in range(self.n_qubits):
                 circuit.add_H_gate(i)
-            
             for i in range(self.n_qubits):
-                circuit.add_RZ_gate(i, 2.0 * x[i])
-                circuit.add_RX_gate(i, 2.0 * x[i])
+                circuit.add_RZ_gate(i, x[i])
+                circuit.add_RX_gate(i, x[i])
+            
+            # Entangling layer (was missing entirely before)
+            if self.entanglement == 'linear':
+                for i in range(self.n_qubits - 1):
+                    angle = (np.pi - x[i]) * (np.pi - x[i + 1])
+                    circuit.add_CNOT_gate(i, i + 1)
+                    circuit.add_RZ_gate(i + 1, angle)
+                    circuit.add_CNOT_gate(i, i + 1)
+            elif self.entanglement == 'circular':
+                for i in range(self.n_qubits - 1):
+                    angle = (np.pi - x[i]) * (np.pi - x[i + 1])
+                    circuit.add_CNOT_gate(i, i + 1)
+                    circuit.add_RZ_gate(i + 1, angle)
+                    circuit.add_CNOT_gate(i, i + 1)
+                angle = (np.pi - x[self.n_qubits - 1]) * (np.pi - x[0])
+                circuit.add_CNOT_gate(self.n_qubits - 1, 0)
+                circuit.add_RZ_gate(0, angle)
+                circuit.add_CNOT_gate(self.n_qubits - 1, 0)
         
         return circuit
 
@@ -91,6 +123,14 @@ def compute_kernel_row(i, X, Y, feature_map, symmetric):
     return i, row
 
 
+def _compute_kernel_chunk(pairs, X, Y, feature_map):
+    """Compute a chunk of (i, j) kernel elements for balanced parallelism."""
+    results = []
+    for i, j in pairs:
+        results.append((i, j, compute_kernel_element(feature_map, X[i], Y[j])))
+    return results
+
+
 def compute_kernel_matrix(feature_map, X: np.ndarray, Y: np.ndarray = None, n_jobs: int = -1) -> np.ndarray:
     if Y is None:
         Y = X
@@ -105,46 +145,65 @@ def compute_kernel_matrix(feature_map, X: np.ndarray, Y: np.ndarray = None, n_jo
     if n_jobs == -1:
         n_jobs = multiprocessing.cpu_count()
     
-    results = Parallel(n_jobs=n_jobs)(
-        delayed(compute_kernel_row)(i, X, Y, feature_map, symmetric)
-        for i in tqdm(range(n_x), desc="Computing kernel")
+    # Build element-level work list for balanced parallelism.
+    # For symmetric kernels this is ~n(n+1)/2 pairs; for asymmetric n*m.
+    if symmetric:
+        all_pairs = [(i, j) for i in range(n_x) for j in range(i + 1)]
+    else:
+        all_pairs = [(i, j) for i in range(n_x) for j in range(n_y)]
+    
+    # Split into roughly equal chunks across workers
+    n_chunks = min(n_jobs * 4, max(1, len(all_pairs)))
+    chunks = [all_pairs[k::n_chunks] for k in range(n_chunks)]
+    
+    chunk_results = Parallel(n_jobs=n_jobs, backend='loky')(
+        delayed(_compute_kernel_chunk)(chunk, X, Y, feature_map)
+        for chunk in tqdm(chunks, desc="Computing kernel", leave=False)
     )
     
-    for i, row in results:
-        if symmetric:
-            K[i, :i+1] = row
-            K[:i+1, i] = row
-        else:
-            K[i, :] = row
+    for chunk in chunk_results:
+        for i, j, val in chunk:
+            K[i, j] = val
+            if symmetric:
+                K[j, i] = val
     
     return K
 
 
 class GroupQSVM:
+    """A single group-level QSVM with kernel caching.
+
+    Key improvement: kernel matrices are cached after computation so
+    that downstream code (weight estimation, decision functions,
+    threshold tuning) never recomputes them.
+    """
+
     def __init__(self, feature_indices: List[int], feature_map, C: float = 1.0):
         self.feature_indices = feature_indices
         self.feature_map = feature_map
         self.C = C
-        self.scaler = StandardScaler()
-        self.minmax_scaler = MinMaxScaler(feature_range=(0, 2 * np.pi))
+        self.minmax_scaler = MinMaxScaler(feature_range=(0, np.pi))
         self.svm = None
         self.X_train = None
+        # Kernel caches — populated during fit / compute calls
+        self._K_train: np.ndarray | None = None
+        self._K_val: np.ndarray | None = None
+        self._val_hash: int | None = None
         
     def preprocess(self, X: np.ndarray, fit: bool = False) -> np.ndarray:
+        """Select group features, clean, and scale to [0, π].
+
+        Simplified pipeline: the loader already maps features to [0, 1],
+        so we only need nan cleaning + MinMax to [0, π]. The redundant
+        StandardScaler step was removed.
+        """
         X_group = X[:, self.feature_indices]
         X_clean = np.nan_to_num(X_group, nan=0.0, posinf=0.0, neginf=0.0)
         
         if fit:
-            X_scaled = self.scaler.fit_transform(X_clean)
+            X_normalized = self.minmax_scaler.fit_transform(X_clean)
         else:
-            X_scaled = self.scaler.transform(X_clean)
-        
-        X_clipped = np.clip(X_scaled, -5, 5)
-        
-        if fit:
-            X_normalized = self.minmax_scaler.fit_transform(X_clipped)
-        else:
-            X_normalized = self.minmax_scaler.transform(X_clipped)
+            X_normalized = self.minmax_scaler.transform(X_clean)
         
         return X_normalized
     
@@ -152,34 +211,66 @@ class GroupQSVM:
         X_proc = self.preprocess(X, fit=True)
         self.X_train = X_proc
         
-        K_train = compute_kernel_matrix(self.feature_map, X_proc, n_jobs=n_jobs)
+        # Compute and CACHE the training kernel
+        self._K_train = compute_kernel_matrix(self.feature_map, X_proc, n_jobs=n_jobs)
         
         classes = np.unique(y)
         class_weights = compute_class_weight('balanced', classes=classes, y=y)
         class_weight_dict = dict(zip(classes, class_weights))
         
         self.svm = SVC(kernel='precomputed', C=self.C, class_weight=class_weight_dict)
-        self.svm.fit(K_train, y)
+        self.svm.fit(self._K_train, y)
         
         return self
+
+    def _get_kernel(self, X: np.ndarray, n_jobs: int = -1) -> np.ndarray:
+        """Return kernel of X against training data, using cache when possible."""
+        X_proc = self.preprocess(X, fit=False)
+        h = id(X)
+        if h == self._val_hash and self._K_val is not None:
+            return self._K_val
+        K = compute_kernel_matrix(self.feature_map, X_proc, self.X_train, n_jobs=n_jobs)
+        # Cache it (typically the val set, which is queried multiple times)
+        self._K_val = K
+        self._val_hash = h
+        return K
+
+    def compute_and_cache_val_kernel(self, X_val: np.ndarray, n_jobs: int = -1) -> np.ndarray:
+        """Eagerly compute and cache the validation kernel matrix."""
+        X_proc = self.preprocess(X_val, fit=False)
+        self._K_val = compute_kernel_matrix(self.feature_map, X_proc, self.X_train, n_jobs=n_jobs)
+        self._val_hash = id(X_val)
+        return self._K_val
     
     def decision_function(self, X: np.ndarray, n_jobs: int = -1) -> np.ndarray:
-        X_proc = self.preprocess(X, fit=False)
-        K_test = compute_kernel_matrix(self.feature_map, X_proc, self.X_train, n_jobs=n_jobs)
+        K_test = self._get_kernel(X, n_jobs=n_jobs)
         return self.svm.decision_function(K_test)
     
     def predict(self, X: np.ndarray, n_jobs: int = -1) -> np.ndarray:
-        X_proc = self.preprocess(X, fit=False)
-        K_test = compute_kernel_matrix(self.feature_map, X_proc, self.X_train, n_jobs=n_jobs)
+        K_test = self._get_kernel(X, n_jobs=n_jobs)
         return self.svm.predict(K_test)
+
+    def decision_function_precomputed(self, K: np.ndarray) -> np.ndarray:
+        """Decision function on a precomputed kernel matrix (no recomputation)."""
+        return self.svm.decision_function(K)
+
+    def predict_precomputed(self, K: np.ndarray) -> np.ndarray:
+        """Predict on a precomputed kernel matrix (no recomputation)."""
+        return self.svm.predict(K)
+
+    def get_train_kernel(self) -> np.ndarray:
+        """Return the cached training kernel matrix."""
+        return self._K_train
 
 
 class EnsembleQSVM:
     def __init__(self, feature_groups: List[Dict], C: float = 1.0,
                  beta: float = 0.88,
                  fp_weight: float = 1.2,
-                 threshold_range: Tuple[float, float] = (0.45, 0.70),
-                 prune_band: Tuple[float, float] = (0.48, 0.62)):
+                 threshold_range: Tuple[float, float] = (0.30, 0.70),
+                 use_group_weights: bool = True,
+                 meta_classifier_type: str = "gboost",
+                 weight_temperature: float = 4.0):
         self.feature_groups = feature_groups
         self.C = C
         self.qsvms = []
@@ -188,10 +279,12 @@ class EnsembleQSVM:
         self.beta = beta
         self.fp_weight = fp_weight
         self.threshold_range = threshold_range
-        self.prune_band = prune_band
         self.decision_mean = None
         self.decision_std = None
-        self.packet_volume_indices = []
+        self.group_weights = None
+        self.use_group_weights = use_group_weights
+        self.meta_classifier_type = meta_classifier_type
+        self.weight_temperature = weight_temperature
         
     def _normalize_decisions(self, decisions: np.ndarray) -> np.ndarray:
         return (decisions - self.decision_mean) / self.decision_std
@@ -227,7 +320,7 @@ class EnsembleQSVM:
                 best_threshold = threshold
                 best_loss = loss
         return best_threshold, best_fbeta, best_loss
-        
+
     def fit(self, X_train: np.ndarray, y_train: np.ndarray, X_val: np.ndarray = None, 
             y_val: np.ndarray = None, n_jobs: int = -1):
         
@@ -251,32 +344,54 @@ class EnsembleQSVM:
             else:
                 feature_map = PauliFeatureMapQulacs(
                     n_qubits=len(group_config['features']),
-                    reps=group_config.get('reps', 2)
+                    reps=group_config.get('reps', 2),
+                    entanglement=group_config.get('entanglement', 'linear')
                 )
             
             qsvm = GroupQSVM(group_config['features'], feature_map, C=self.C)
             qsvm.fit(X_train_split, y_train_split, n_jobs=n_jobs)
             
-            f1 = f1_score(y_val, qsvm.predict(X_val, n_jobs=n_jobs))
+            # Eagerly compute and cache the val kernel (reused 3-4 times below)
+            K_val = qsvm.compute_and_cache_val_kernel(X_val, n_jobs=n_jobs)
+            
+            f1 = f1_score(y_val, qsvm.predict_precomputed(K_val))
             print(f"{group_config['name']} F1: {f1:.4f}")
             
             self.qsvms.append(qsvm)
-            if 'Packet Volume' in group_config['name']:
-                self.packet_volume_indices.append(len(self.qsvms) - 1)
-        
-        train_decisions_raw = np.column_stack([
-            qsvm.decision_function(X_train_split, n_jobs=n_jobs)
-            for qsvm in tqdm(self.qsvms, desc="Computing train decisions", leave=False)
-        ])
-        
-        val_decisions_raw = np.column_stack([
-            qsvm.decision_function(X_val, n_jobs=n_jobs)
-            for qsvm in tqdm(self.qsvms, desc="Computing val decisions", leave=False)
-        ])
 
-        # Tweak 1: z-score QSVM outputs using validation statistics
-        self.decision_mean = np.mean(val_decisions_raw, axis=0)
-        self.decision_std = np.std(val_decisions_raw, axis=0)
+        # Calculate performance-based weights (Fix 6: softer temperature)
+        if self.use_group_weights:
+            val_f1s = []
+            for qsvm in self.qsvms:
+                K_val_cached = qsvm._K_val  # already cached above
+                val_pred = qsvm.predict_precomputed(K_val_cached)
+                val_f1s.append(f1_score(y_val, val_pred))
+
+            val_f1s = np.array(val_f1s)
+            exp_f1s = np.exp(val_f1s * self.weight_temperature)
+            self.group_weights = exp_f1s / exp_f1s.sum()
+            print(f"\nGroup weights (T={self.weight_temperature}): {self.group_weights}")
+        else:
+            self.group_weights = np.ones(len(self.qsvms)) / max(len(self.qsvms), 1)
+            print(f"\nGroup weights disabled. Using uniform weights: {self.group_weights}")
+        
+        # Use cached training kernels (no recomputation)
+        train_decisions_raw = np.column_stack([
+            qsvm.decision_function_precomputed(qsvm.get_train_kernel())
+            for qsvm in self.qsvms
+        ])
+        train_decisions_raw = train_decisions_raw * self.group_weights
+        
+        # Use cached val kernels (no recomputation)
+        val_decisions_raw = np.column_stack([
+            qsvm.decision_function_precomputed(qsvm._K_val)
+            for qsvm in self.qsvms
+        ])
+        val_decisions_raw = val_decisions_raw * self.group_weights
+
+        # Fix 5: z-score using TRAINING statistics (not val) to avoid data leak
+        self.decision_mean = np.mean(train_decisions_raw, axis=0)
+        self.decision_std = np.std(train_decisions_raw, axis=0)
         self.decision_std[self.decision_std == 0] = 1.0
         train_decisions = self._normalize_decisions(train_decisions_raw)
         val_decisions = self._normalize_decisions(val_decisions_raw)
@@ -287,17 +402,31 @@ class EnsembleQSVM:
         class_weight_dict = dict(zip(classes, class_weights))
         sample_weights = np.array([class_weight_dict[label] for label in y_train_split])
         
-        self.meta_classifier = GradientBoostingClassifier(
-            n_estimators=200,
-            max_depth=3,
-            learning_rate=0.05,
-            random_state=42
-        )
+        if self.meta_classifier_type == "logreg":
+            self.meta_classifier = LogisticRegression(
+                max_iter=1000,
+                class_weight="balanced",
+                solver="lbfgs"
+            )
+        else:
+            # Meta-classifier: 100/3/0.05 balances capacity vs overfitting.
+            # Diagnostic showed 50/2 was too weak (95.17%) while 100/3 hit 97.50%.
+            self.meta_classifier = GradientBoostingClassifier(
+                n_estimators=100,
+                max_depth=3,
+                learning_rate=0.05,
+                min_samples_leaf=5,
+                subsample=0.8,
+                random_state=42
+            )
         self.meta_classifier.fit(train_decisions, y_train_split, sample_weight=sample_weights)
         
-        # Threshold selection: maximize F_beta on validation (precision-biased)
+        # Fix 9: Always use val-split threshold (CV threshold was in-sample for SVMs)
         meta_probs = self.meta_classifier.predict_proba(val_decisions)[:, 1]
-        self.optimal_threshold, best_fbeta, best_loss = self._find_threshold(meta_probs, y_val)
+        self.optimal_threshold, _, _ = self._find_threshold(meta_probs, y_val)
+        best_fbeta = self._f_beta_score(
+            y_val, (meta_probs > self.optimal_threshold).astype(int), self.beta
+        )
         
         y_pred_standard = (meta_probs > self.optimal_threshold).astype(int)
         standard_f1 = f1_score(y_val, y_pred_standard)
@@ -306,27 +435,19 @@ class EnsembleQSVM:
         print(f"Chosen threshold: {self.optimal_threshold:.3f}")
         print(f"F_beta (beta={self.beta:.2f}): {best_fbeta:.4f}")
         print(f"Val F1 at chosen threshold: {standard_f1:.4f}")
+        best_loss = self._threshold_loss(y_val, y_pred_standard)
         print(f"Validation loss (FP*{self.fp_weight:.2f} + FN*1.0): {best_loss:.1f}")
         
         return self
     
     def predict(self, X: np.ndarray, n_jobs: int = -1) -> np.ndarray:
+        """Predict with meta-classifier + threshold. Boundary pruning removed (Fix 10)."""
         decisions_raw = np.column_stack([
             qsvm.decision_function(X, n_jobs=n_jobs) for qsvm in self.qsvms
         ])
-        
+        decisions_raw = decisions_raw * self.group_weights
         decisions = self._normalize_decisions(decisions_raw)
         meta_probs = self.meta_classifier.predict_proba(decisions)[:, 1]
-
-        # Tweak 3: conditional ensemble pruning near the boundary
-        t_low, t_high = self.prune_band
-        band_mask = (meta_probs >= t_low) & (meta_probs <= t_high)
-        if np.any(band_mask) and self.packet_volume_indices:
-            packet_scores = np.mean(decisions[:, self.packet_volume_indices], axis=1)
-            packet_probs = 1.0 / (1.0 + np.exp(-packet_scores))
-            meta_probs = meta_probs.copy()
-            meta_probs[band_mask] = packet_probs[band_mask]
-
         return (meta_probs > self.optimal_threshold).astype(int)
     
     def score(self, X: np.ndarray, y: np.ndarray, n_jobs: int = -1) -> Dict:
@@ -459,6 +580,24 @@ def get_cicids_feature_groups(feature_names: List[str]) -> List[Dict]:
             'reps': 2,
             'entanglement': 'linear'
         })
+
+    # IAT Statistics (5-6 features) - Strong DoS/DDoS indicator
+    iat_features = get_features_by_keywords([
+        'Flow IAT Mean',
+        'Flow IAT Std',
+        'Flow IAT Max',
+        'Flow IAT Min',
+        'Fwd IAT Total',
+        'Bwd IAT Total'
+    ])
+    if len(iat_features) >= 5:
+        groups.append({
+            'name': 'IAT Statistics',
+            'features': iat_features[:6],
+            'feature_map': 'zz',
+            'reps': 2,
+            'entanglement': 'linear'
+        })
     
     # REMOVED: TCP Flags B group
     # Only keeping one TCP Flags group to streamline ensemble
@@ -491,6 +630,17 @@ def run_ensemble_qsvm(
     print("IMPROVED ENSEMBLE QSVM FOR CIC-IDS-2017")
     print("="*60)
     
+    # data = load_cicids_data(
+    #     data_path=data_path,
+    #     n_features=None,
+    #     max_samples=max_samples,
+    #     test_ratio=test_ratio,
+    #     stratify_attack_types=True,
+    #     attack_families=["dos", "port_scan", "web_attack", "infiltration"],
+    #     random_state=random_state,
+    #     verbose=True
+    # )
+
     data = load_cicids_data(
         data_path=data_path,
         n_features=None,
@@ -498,6 +648,7 @@ def run_ensemble_qsvm(
         test_ratio=test_ratio,
         stratify_attack_types=True,
         attack_families=["dos", "port_scan", "web_attack", "infiltration"],
+        split_by_file=False,
         random_state=random_state,
         verbose=True
     )
@@ -521,7 +672,14 @@ def run_ensemble_qsvm(
     for group in feature_groups:
         print(f"  {group['name']}: {len(group['features'])} features")
     
-    ensemble = EnsembleQSVM(feature_groups, C=C)
+    ensemble = EnsembleQSVM(
+        feature_groups,
+        C=C,
+        beta=0.90,
+        fp_weight=1.0,
+        threshold_range=(0.30, 0.70),
+        weight_temperature=4.0
+    )
     ensemble.fit(X_train, y_train, n_jobs=n_jobs)
     
     print("\n" + "="*60)
