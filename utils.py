@@ -1,13 +1,10 @@
-"""
-Utility Functions for WMK-QSVM
+"""Utility helpers shared by the active QSVM and experiment scripts."""
 
-Minimal version with only functions used in ensemble_qsvm.py
-"""
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-from typing import Dict, List, Tuple, Optional, Any
-from sklearn.feature_selection import mutual_info_classif, SelectKBest
+from sklearn.feature_selection import SelectKBest, mutual_info_classif
 
 
 def select_features_mi(
@@ -37,17 +34,17 @@ def select_features_mi(
         # Select features that are most informative for each class
         unique_classes = np.unique(y)
         per_class_indices = []
-        
+
         for cls in unique_classes:
             # Binary labels for this class
             y_binary = (y == cls).astype(int)
             mi_cls = mutual_info_classif(X, y_binary, random_state=random_state)
-            
+
             # Get top features for this class
             n_per_class = max(1, n_features // len(unique_classes))
             top_cls = np.argsort(mi_cls)[::-1][:n_per_class]
             per_class_indices.extend(top_cls)
-        
+
         # Combine and deduplicate
         top_indices = np.array(list(dict.fromkeys(per_class_indices)))[:n_features]
     else:
@@ -108,6 +105,21 @@ def handle_missing_values(
             X[:, j] = col
 
     return X, keep_mask
+
+
+def discretize_features(
+    X: np.ndarray, n_bins: int = 10, strategy: str = "quantile"
+) -> np.ndarray:
+    """
+    Convert continuous features to integer bin indices for entropy-based MI estimation.
+
+    Quantile binning ensures equal-population bins, maximizing sensitivity to joint
+    structure for heavy-tailed network traffic features.
+    """
+    from sklearn.preprocessing import KBinsDiscretizer
+
+    kbd = KBinsDiscretizer(n_bins=n_bins, encode="ordinal", strategy=strategy)
+    return kbd.fit_transform(X).astype(np.int32)
 
 
 def min_max_scale(
