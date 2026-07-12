@@ -7,6 +7,16 @@ from typing import List, Dict
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+plt.rcParams.update({
+    "font.size": 12,
+    "axes.titlesize": 14,
+    "axes.labelsize": 12,
+    "xtick.labelsize": 10,
+    "ytick.labelsize": 10,
+    "legend.fontsize": 10,
+    "figure.titlesize": 16,
+    "figure.titleweight": "bold",
+})
 import matplotlib.ticker
 import numpy as np
 import pandas as pd
@@ -99,16 +109,17 @@ def fig1_observable_f1_curves(df: pd.DataFrame) -> None:
                             color=style["color"], alpha=0.12)
 
         ax.set_xscale("log")
-        ax.set_title(_DS_LABEL.get(ds, ds.upper()), fontsize=11, fontweight="bold")
-        ax.set_xlabel("Training samples", fontsize=9)
-        ax.set_ylabel("Test F1" if ax == axes[0] else "", fontsize=9)
+        ax.set_title(_DS_LABEL.get(ds, ds.upper()), fontsize=14, fontweight="bold")
+        ax.set_xlabel("Training samples", fontsize=12)
+        ax.set_ylabel("Test F1" if ax == axes[0] else "", fontsize=12)
         ax.grid(True, alpha=0.25)
-        ax.legend(fontsize=7)
+        ax.legend(fontsize=10, frameon=False)
 
-    fig.suptitle("F1 vs. Training Size by Observable Set", fontsize=13, y=1.01)
+    fig.suptitle("F1 vs. Training Size by Observable Set", fontsize=16, y=1.01)
     fig.tight_layout()
     path = FIGURES_DIR / "fig1_observable_f1_curves.png"
     fig.savefig(path, dpi=150, bbox_inches="tight")
+    fig.savefig(path.with_suffix(".pdf"), dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {path}")
 
@@ -140,16 +151,17 @@ def fig2_observable_auc_curves(df: pd.DataFrame) -> None:
                             color=style["color"], alpha=0.12)
 
         ax.set_xscale("log")
-        ax.set_title(_DS_LABEL.get(ds, ds.upper()), fontsize=11, fontweight="bold")
-        ax.set_xlabel("Training samples", fontsize=9)
-        ax.set_ylabel("ROC-AUC" if ax == axes[0] else "", fontsize=9)
+        ax.set_title(_DS_LABEL.get(ds, ds.upper()), fontsize=14, fontweight="bold")
+        ax.set_xlabel("Training samples", fontsize=12)
+        ax.set_ylabel("ROC-AUC" if ax == axes[0] else "", fontsize=12)
         ax.grid(True, alpha=0.25)
-        ax.legend(fontsize=7)
+        ax.legend(fontsize=10, frameon=False)
 
-    fig.suptitle("ROC-AUC vs. Training Size by Observable Set", fontsize=13, y=1.01)
+    fig.suptitle("ROC-AUC vs. Training Size by Observable Set", fontsize=16, y=1.01)
     fig.tight_layout()
     path = FIGURES_DIR / "fig2_observable_auc_curves.png"
     fig.savefig(path, dpi=150, bbox_inches="tight")
+    fig.savefig(path.with_suffix(".pdf"), dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {path}")
 
@@ -203,17 +215,18 @@ def fig3_kernel_metrics_vs_obs(df: pd.DataFrame) -> None:
                           error_kw={"elinewidth": 1.5})
 
             ax.set_xticks(x)
-            ax.set_xticklabels(labels, rotation=25, ha="right", fontsize=7)
-            ax.set_ylabel(ylabel if col == 0 else "", fontsize=9)
+            ax.set_xticklabels(labels, rotation=25, ha="right", fontsize=10)
+            ax.set_ylabel(ylabel if col == 0 else "", fontsize=12)
             if row == 0:
-                ax.set_title(_DS_LABEL.get(ds, ds.upper()), fontsize=10, fontweight="bold")
+                ax.set_title(_DS_LABEL.get(ds, ds.upper()), fontsize=14, fontweight="bold")
             ax.grid(axis="y", alpha=0.25)
 
     fig.suptitle("Kernel Metrics by Observable Set (mean across n and seeds)",
-                 fontsize=12, y=1.01)
+                 fontsize=16, y=1.01)
     fig.tight_layout()
     path = FIGURES_DIR / "fig3_kernel_metrics_by_obs.png"
     fig.savefig(path, dpi=150, bbox_inches="tight")
+    fig.savefig(path.with_suffix(".pdf"), dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {path}")
 
@@ -252,21 +265,22 @@ def fig4_effective_rank_vs_f1(df: pd.DataFrame) -> None:
         ax.plot(xline, m * xline + b, "k--", lw=1.2, alpha=0.5, label="OLS fit")
 
     ax.annotate(f"Spearman ρ = {rho:.3f}  (p = {p:.3e})",
-                xy=(0.04, 0.94), xycoords="axes fraction", fontsize=10,
+                xy=(0.04, 0.94), xycoords="axes fraction", fontsize=11,
                 bbox=dict(boxstyle="round,pad=0.3",
                           facecolor="lightyellow", edgecolor="gray"))
 
     ax.axhline(0, color="gray", ls="--", lw=0.8, alpha=0.6)
     ax.axvline(0, color="gray", ls="--", lw=0.8, alpha=0.6)
 
-    ax.set_xlabel("Effective Rank (within-condition residual)", fontsize=11)
-    ax.set_ylabel("F1 (within-condition residual)", fontsize=11)
-    ax.set_title("Effective Rank vs. F1 (controlling for dataset and training size)", fontsize=12)
-    ax.legend(fontsize=8, loc="lower right")
+    ax.set_xlabel("Effective Rank (within-condition residual)", fontsize=12)
+    ax.set_ylabel("F1 (within-condition residual)", fontsize=12)
+    ax.set_title("Effective Rank vs. F1 (controlling for dataset and training size)", fontsize=14)
+    ax.legend(fontsize=10, loc="lower right", frameon=False)
     ax.grid(True, alpha=0.25)
     fig.tight_layout()
     path = FIGURES_DIR / "fig4_effective_rank_vs_f1.png"
     fig.savefig(path, dpi=150, bbox_inches="tight")
+    fig.savefig(path.with_suffix(".pdf"), dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {path}")
 
@@ -308,17 +322,14 @@ def fig4b_per_dataset_scatter(df: pd.DataFrame) -> None:
 
         if len(sub_ds) >= 4:
             rho, p = scipy.stats.spearmanr(sub_ds["effective_rank"], sub_ds["f1"])
-            # Color-code by correlation direction so a sign flip across panels
-            # (vs. the pooled, within-condition result in Figure 4) is visible
-            # to a reviewer skimming the page rather than reading every number.
             if abs(rho) < 0.1:
-                rho_color = "#666666"  # near-zero -> gray
+                rho_color = "#666666"
             elif rho > 0:
-                rho_color = "#1a7a1a"  # positive -> green
+                rho_color = "#1a7a1a"
             else:
-                rho_color = "#b32424"  # negative -> red
+                rho_color = "#b32424"
             ax.annotate(f"ρ={rho:.3f} p={p:.2e}",
-                        xy=(0.04, 0.94), xycoords="axes fraction", fontsize=8,
+                        xy=(0.04, 0.94), xycoords="axes fraction", fontsize=10,
                         color=rho_color, fontweight="bold",
                         bbox=dict(boxstyle="round,pad=0.3",
                                   facecolor="lightyellow", edgecolor="gray"))
@@ -329,26 +340,26 @@ def fig4b_per_dataset_scatter(df: pd.DataFrame) -> None:
                 xline = np.linspace(x_vals.min(), x_vals.max(), 200)
                 ax.plot(xline, m * xline + b, "k--", lw=1.0, alpha=0.5)
 
-        ax.set_title(_DS_LABEL.get(ds, ds.upper()), fontsize=10, fontweight="bold")
-        ax.set_xlabel("Effective Rank", fontsize=9)
-        ax.set_ylabel("Test F1" if col == 0 else "", fontsize=9)
+        ax.set_title(_DS_LABEL.get(ds, ds.upper()), fontsize=14, fontweight="bold")
+        ax.set_xlabel("Effective Rank", fontsize=12)
+        ax.set_ylabel("Test F1" if col == 0 else "", fontsize=12)
         ax.grid(True, alpha=0.25)
 
-    # Hide unused panels
     for idx in range(len(datasets), n_rows * n_cols):
         row, col = divmod(idx, n_cols)
         axes[row][col].set_visible(False)
 
-    fig.legend(handles, labels, loc="lower center", ncol=4, fontsize=8,
+    fig.legend(handles, labels, loc="lower center", ncol=4, fontsize=10,
                bbox_to_anchor=(0.5, 0.0))
     fig.suptitle(
         "Effective Rank vs. F1 per Dataset\n"
         "(CARDIO and PENDIGITS included for moderator analysis only — not primary evaluation sets)",
-        fontsize=12, y=1.01
+        fontsize=16, y=1.01
     )
     fig.tight_layout(rect=[0, 0.06, 1, 1])
     path = FIGURES_DIR / "fig4b_per_dataset_scatter.png"
     fig.savefig(path, dpi=150, bbox_inches="tight")
+    fig.savefig(path.with_suffix(".pdf"), dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {path}")
 
@@ -379,22 +390,23 @@ def fig5_f1_abs_heatmap(df: pd.DataFrame) -> None:
     im = ax.imshow(mat, cmap="YlGn", vmin=vmin, vmax=vmax, aspect="auto")
 
     ax.set_xticks(range(len(col_labels)))
-    ax.set_xticklabels(col_labels, rotation=20, ha="right", fontsize=9)
+    ax.set_xticklabels(col_labels, rotation=20, ha="right", fontsize=11)
     ax.set_yticks(range(len(row_labels)))
-    ax.set_yticklabels(row_labels, fontsize=10)
+    ax.set_yticklabels(row_labels, fontsize=12)
 
     for i in range(mat.shape[0]):
         for j in range(mat.shape[1]):
             val = mat[i, j]
             if not np.isnan(val):
                 ax.text(j, i, f"{val:.3f}", ha="center", va="center",
-                        fontsize=9, color="black")
+                        fontsize=11, color="black")
 
     plt.colorbar(im, ax=ax, label="Mean F1", shrink=0.8)
-    ax.set_title("Mean F1 by Observable Set and Dataset (within-quantum)", fontsize=12)
+    ax.set_title("Mean F1 by Observable Set and Dataset (within-quantum)", fontsize=14)
     fig.tight_layout()
     path = FIGURES_DIR / "fig5_f1_abs_heatmap.png"
     fig.savefig(path, dpi=150, bbox_inches="tight")
+    fig.savefig(path.with_suffix(".pdf"), dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {path}")
 
@@ -403,7 +415,6 @@ def fig6_obs_f1_boxplot(df: pd.DataFrame) -> None:
     """
     Figure 6: Box plot of F1 distribution across all n_train and seeds,
     one box per observable set, pooled across paper datasets.
-    Allows direct statistical comparison of observable set distributions.
     """
     proj = df[(df["kernel_type"] == "projected_nokta") &
               df["dataset"].isin(PAPER_DATASETS)]
@@ -423,13 +434,12 @@ def fig6_obs_f1_boxplot(df: pd.DataFrame) -> None:
         patch.set_facecolor(color)
         patch.set_alpha(0.75)
 
-    ax.set_xticklabels(labels, rotation=18, ha="right", fontsize=9)
-    ax.set_ylabel("Test F1", fontsize=11)
+    ax.set_xticklabels(labels, rotation=18, ha="right", fontsize=11)
+    ax.set_ylabel("Test F1", fontsize=12)
     ax.set_title("F1 Distribution by Observable Set (all datasets, n, seeds pooled)",
-                 fontsize=12)
+                 fontsize=14)
     ax.grid(axis="y", alpha=0.25)
 
-    # Pairwise Wilcoxon vs ZZZ_adj
     base = groups[0]
     y_max = ax.get_ylim()[1]
     for j, (grp, lbl) in enumerate(zip(groups[1:], labels[1:]), start=1):
@@ -439,13 +449,14 @@ def fig6_obs_f1_boxplot(df: pd.DataFrame) -> None:
         try:
             _, p = scipy.stats.wilcoxon(base[:n_min], grp[:n_min])
             sig = "***" if p < 0.001 else ("**" if p < 0.01 else ("*" if p < 0.05 else "ns"))
-            ax.text(j + 1, y_max * 0.98, sig, ha="center", va="top", fontsize=9)
+            ax.text(j + 1, y_max * 0.98, sig, ha="center", va="top", fontsize=11)
         except Exception:
             pass
 
     fig.tight_layout()
     path = FIGURES_DIR / "fig6_f1_boxplot_by_obs.png"
     fig.savefig(path, dpi=150)
+    fig.savefig(path.with_suffix(".pdf"), dpi=150)
     plt.close(fig)
     print(f"Saved: {path}")
 
@@ -468,8 +479,6 @@ def fig7_quantum_baseline_comparison(df: pd.DataFrame) -> None:
     """
     Best projected observable set (XYZ_ZZadj, CMI grouping) vs three
     quantum baselines: fidelity kernel, IQP kernel, random-grouped projected.
-
-    All four lines are quantum — no classical comparison.
     """
     n_ds = len(PAPER_DATASETS)
     fig, axes = plt.subplots(1, n_ds, figsize=(3.8 * n_ds, 4.5), sharey=False)
@@ -477,7 +486,6 @@ def fig7_quantum_baseline_comparison(df: pd.DataFrame) -> None:
         axes = [axes]
 
     for ax, ds in zip(axes, PAPER_DATASETS):
-        # Best observable set: CMI-grouped XYZ_ZZadj
         best = df[
             (df["kernel_type"] == "projected_nokta") &
             (df["observable_set"] == "XYZ_ZZadj") &
@@ -493,7 +501,6 @@ def fig7_quantum_baseline_comparison(df: pd.DataFrame) -> None:
             ax.fill_between(xs, means - stds, means + stds,
                             color=style["color"], alpha=0.15)
 
-        # Fidelity kernel baseline
         fid = df[(df["kernel_type"] == "fidelity") & (df["dataset"] == ds)]
         if not fid.empty:
             means_f, stds_f = _mean_std(fid, "n_train", "f1")
@@ -505,7 +512,6 @@ def fig7_quantum_baseline_comparison(df: pd.DataFrame) -> None:
                             means_f - stds_f, means_f + stds_f,
                             color=style["color"], alpha=0.10)
 
-        # IQP kernel baseline
         iqp = df[(df["kernel_type"] == "iqp") & (df["dataset"] == ds)]
         if not iqp.empty:
             means_i, stds_i = _mean_std(iqp, "n_train", "f1")
@@ -514,7 +520,6 @@ def fig7_quantum_baseline_comparison(df: pd.DataFrame) -> None:
                     color=style["color"], ls=style["ls"],
                     marker=style["marker"], ms=4, label=style["label"])
 
-        # Random-grouped projected baseline
         rand = df[
             (df["kernel_type"] == "projected_nokta") &
             (df.get("grouping_strategy", "") == "random") &
@@ -529,19 +534,20 @@ def fig7_quantum_baseline_comparison(df: pd.DataFrame) -> None:
                     marker=style["marker"], ms=4, label=style["label"])
 
         ax.set_xscale("log")
-        ax.set_title(_DS_LABEL.get(ds, ds.upper()), fontsize=11, fontweight="bold")
-        ax.set_xlabel("Training samples", fontsize=9)
-        ax.set_ylabel("Test F1" if ax == axes[0] else "", fontsize=9)
+        ax.set_title(_DS_LABEL.get(ds, ds.upper()), fontsize=14, fontweight="bold")
+        ax.set_xlabel("Training samples", fontsize=12)
+        ax.set_ylabel("Test F1" if ax == axes[0] else "", fontsize=12)
         ax.grid(True, alpha=0.25)
-        ax.legend(fontsize=7)
+        ax.legend(fontsize=10, frameon=False)
 
     fig.suptitle(
         "Best Observable Set vs Quantum Baselines",
-        fontsize=13, y=1.01
+        fontsize=16, y=1.01
     )
     fig.tight_layout()
     path = FIGURES_DIR / "fig7_quantum_baseline_comparison.png"
     fig.savefig(path, dpi=150, bbox_inches="tight")
+    fig.savefig(path.with_suffix(".pdf"), dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {path}")
 
@@ -610,8 +616,8 @@ def plot_kta_and_f1_curves(data: List[Dict], save_path) -> None:
         title = _DS_LABEL.get(ds, ds.upper())
         for ax in (ax_kta, ax_f1):
             ax.set_xscale("log")
-            ax.set_title(title, fontsize=11, fontweight="bold")
-            ax.set_xlabel("Training samples", fontsize=9)
+            ax.set_title(title, fontsize=14, fontweight="bold")
+            ax.set_xlabel("Training samples", fontsize=12)
             ax.grid(True, alpha=0.25)
             ax.xaxis.set_major_formatter(
                 matplotlib.ticker.FuncFormatter(lambda x, _: f"{int(x):,}")
@@ -619,8 +625,8 @@ def plot_kta_and_f1_curves(data: List[Dict], save_path) -> None:
 
         ax_kta.set_ylim(bottom=0)
         ax_kta.set_xlim(left=150)
-        ax_kta.set_ylabel("Mean group KTA" if col == 0 else "", fontsize=9)
-        ax_f1.set_ylabel("Test F1" if col == 0 else "", fontsize=9)
+        ax_kta.set_ylabel("Mean group KTA" if col == 0 else "", fontsize=12)
+        ax_f1.set_ylabel("Test F1" if col == 0 else "", fontsize=12)
 
     handles = [
         plt.Line2D([0], [0], color=OBS_STYLES[obs]["color"],
@@ -628,12 +634,13 @@ def plot_kta_and_f1_curves(data: List[Dict], save_path) -> None:
                    ms=6, label=OBS_STYLES[obs]["label"])
         for obs in OBS_ORDER
     ]
-    fig.legend(handles=handles, loc="lower center", ncol=4, fontsize=9,
+    fig.legend(handles=handles, loc="lower center", ncol=4, fontsize=11,
                bbox_to_anchor=(0.5, 0.0))
-    fig.suptitle("KTA and F1 vs. Training Size by Observable Set", fontsize=13, y=1.01)
+    fig.suptitle("KTA and F1 vs. Training Size by Observable Set", fontsize=16, y=1.01)
     fig.tight_layout(rect=[0, 0.05, 1, 1])
     path = Path(save_path)
     fig.savefig(path, dpi=150, bbox_inches="tight")
+    fig.savefig(path.with_suffix(".pdf"), dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {path}")
 
@@ -689,7 +696,7 @@ def fig8_kta_vs_f1_scatter(data: List[Dict]) -> None:
             rho, p = scipy.stats.spearmanr(ds_df["kta"], ds_df["f1"])
             sig = "***" if p < 0.001 else ("**" if p < 0.01 else ("*" if p < 0.05 else "ns"))
             ax.annotate(f"ρ={rho:.3f} {sig}",
-                        xy=(0.05, 0.94), xycoords="axes fraction", fontsize=9,
+                        xy=(0.05, 0.94), xycoords="axes fraction", fontsize=11,
                         bbox=dict(boxstyle="round,pad=0.3",
                                   facecolor="lightyellow", edgecolor="gray"))
             if p < 0.05:
@@ -699,9 +706,9 @@ def fig8_kta_vs_f1_scatter(data: List[Dict]) -> None:
                 xline = np.linspace(x_vals.min(), x_vals.max(), 200)
                 ax.plot(xline, m * xline + b, "k--", lw=1.0, alpha=0.5)
 
-        ax.set_title(_DS_LABEL.get(ds, ds.upper()), fontsize=11, fontweight="bold")
-        ax.set_xlabel("Mean Group KTA", fontsize=9)
-        ax.set_ylabel("Test F1" if ax == axes[0] else "", fontsize=9)
+        ax.set_title(_DS_LABEL.get(ds, ds.upper()), fontsize=14, fontweight="bold")
+        ax.set_xlabel("Mean Group KTA", fontsize=12)
+        ax.set_ylabel("Test F1" if ax == axes[0] else "", fontsize=12)
         ax.grid(True, alpha=0.25)
 
     label_list = [OBS_STYLES[o]["label"] for o in OBS_ORDER if OBS_STYLES[o]["label"] in labels_seen]
@@ -710,12 +717,13 @@ def fig8_kta_vs_f1_scatter(data: List[Dict]) -> None:
                    ls="none", marker=OBS_STYLES[o]["marker"], ms=7)
         for o in OBS_ORDER if OBS_STYLES[o]["label"] in labels_seen
     ]
-    fig.legend(handle_list, label_list, loc="lower center", ncol=4, fontsize=8,
+    fig.legend(handle_list, label_list, loc="lower center", ncol=4, fontsize=10,
                bbox_to_anchor=(0.5, 0.0))
-    fig.suptitle("KTA vs. F1 by Observable Set and Dataset", fontsize=13, y=1.01)
+    fig.suptitle("KTA vs. F1 by Observable Set and Dataset", fontsize=16, y=1.01)
     fig.tight_layout(rect=[0, 0.06, 1, 1])
     path = FIGURES_DIR / "fig8_kta_vs_f1_scatter.png"
     fig.savefig(path, dpi=150, bbox_inches="tight")
+    fig.savefig(path.with_suffix(".pdf"), dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {path}")
 
@@ -797,7 +805,6 @@ def fig_intrinsic_dim_mechanism(
     norm = Normalize(vmin=delta_vals.min(), vmax=delta_vals.max())
     cmap = plt.cm.YlOrRd
 
-    # Panel A — PCA cumulative variance curves (supplementary)
     fig_a, ax_pca = plt.subplots(figsize=(7, 5))
     for ds in df.index:
         if ds not in cjson or "pca_explained_variance_ratio" not in cjson[ds]:
@@ -811,12 +818,12 @@ def fig_intrinsic_dim_mechanism(
             ax_pca.scatter([idx + 1], [cumvar[idx]], color=color, s=60, zorder=5)
 
     ax_pca.axhline(0.95, color="gray", ls="--", lw=1.0, alpha=0.7, label="95% threshold")
-    ax_pca.set_xlabel("Number of PCA Components", fontsize=11)
-    ax_pca.set_ylabel("Cumulative Explained Variance", fontsize=11)
-    ax_pca.set_title("Feature Variance Structure by Dataset", fontsize=12, fontweight="bold")
+    ax_pca.set_xlabel("Number of PCA Components", fontsize=12)
+    ax_pca.set_ylabel("Cumulative Explained Variance", fontsize=12)
+    ax_pca.set_title("Feature Variance Structure by Dataset", fontsize=14, fontweight="bold")
     ax_pca.set_ylim(0, 1.02)
     ax_pca.grid(True, alpha=0.25)
-    ax_pca.legend(fontsize=8, loc="lower right")
+    ax_pca.legend(fontsize=10, loc="lower right")
     sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
     sm.set_array([])
     fig_a.colorbar(sm, ax=ax_pca, shrink=0.7, pad=0.02,
@@ -824,10 +831,10 @@ def fig_intrinsic_dim_mechanism(
     fig_a.tight_layout()
     path_a = FIGURES_DIR / "fig_intrinsic_dim_pca_curves.png"
     fig_a.savefig(path_a, dpi=150, bbox_inches="tight")
+    fig_a.savefig(path_a.with_suffix(".pdf"), dpi=150, bbox_inches="tight")
     plt.close(fig_a)
     print(f"Saved: {path_a}")
 
-    # Panel B — scatter of intrinsic_dim_frac vs mean_delta_F1 (main paper)
     fig_b, ax_sc = plt.subplots(figsize=(6, 5))
     primary = set(PAPER_DATASETS)
     for ds in df.index:
@@ -837,7 +844,7 @@ def fig_intrinsic_dim_mechanism(
                       marker="o" if ds in primary else "^",
                       edgecolors="black", linewidths=0.7, zorder=4)
         ax_sc.annotate(_DS_LABEL.get(ds, ds.upper()), xy=(x, y),
-                       xytext=(5, 4), textcoords="offset points", fontsize=8.5)
+                       xytext=(5, 4), textcoords="offset points", fontsize=11)
 
     x_vals = df["intrinsic_dim_frac"].values
     y_vals = df["mean_delta_F1"].values
@@ -846,22 +853,23 @@ def fig_intrinsic_dim_mechanism(
     ax_sc.plot(xline, m * xline + b, "k--", lw=1.2, alpha=0.5)
     rho, p = spearmanr(x_vals, y_vals)
     ax_sc.annotate(f"Spearman ρ = {rho:.3f}  (p = {p:.3f}, n={len(df)})",
-                   xy=(0.05, 0.93), xycoords="axes fraction", fontsize=9,
+                   xy=(0.05, 0.93), xycoords="axes fraction", fontsize=11,
                    bbox=dict(boxstyle="round,pad=0.3",
                              facecolor="lightyellow", edgecolor="gray"))
     ax_sc.legend(handles=[
         Line2D([0], [0], marker="o", color="gray", ls="none", ms=7, label="Primary datasets"),
         Line2D([0], [0], marker="^", color="gray", ls="none", ms=7, label="Secondary datasets"),
-    ], fontsize=8, loc="lower right")
+    ], fontsize=10, loc="lower right")
     ax_sc.set_xlabel("Intrinsic Dimensionality Fraction\n"
-                     "(PCA components for 95% var / total features)", fontsize=10)
-    ax_sc.set_ylabel("Mean ΔF1\n(XYZ+ZZ-adj vs Z+ZZ-adj baseline)", fontsize=10)
+                     "(PCA components for 95% var / total features)", fontsize=12)
+    ax_sc.set_ylabel("Mean ΔF1\n(XYZ+ZZ-adj vs Z+ZZ-adj baseline)", fontsize=12)
     ax_sc.set_title("Intrinsic Dimensionality Fraction vs. Observable Set Gain",
-                    fontsize=12, fontweight="bold")
+                    fontsize=14, fontweight="bold")
     ax_sc.grid(True, alpha=0.25)
     fig_b.tight_layout()
     path_b = FIGURES_DIR / "fig_intrinsic_dim_scatter.png"
     fig_b.savefig(path_b, dpi=150, bbox_inches="tight")
+    fig_b.savefig(path_b.with_suffix(".pdf"), dpi=150, bbox_inches="tight")
     plt.close(fig_b)
     print(f"Saved: {path_b}")
 
@@ -873,32 +881,10 @@ def fig_n3_vs_er_f1_correlation(
     """
     Scatter plot: N3 (x-axis, local class separability) vs. the per-dataset
     Spearman correlation between effective_rank and F1 (y-axis).
-
-    This is a second-order correlation: for each dataset we first compute one
-    Spearman rho across that dataset's (effective_rank, f1) pairs (exactly the
-    six panel-level rho values reported in fig4b_per_dataset_scatter), then we
-    correlate those six rho values against each dataset's N3.
-
-    This is NOT the same quantity as a (now-removed) earlier version of this
-    figure, which incorrectly plotted N3 against mean_delta_F1 (the observable
-    expansion gain). That is a different, weaker, non-significant relationship
-    (rho=-0.6, p=0.208) and must not be conflated with this one.
-
-    N3 values come from complexity_metrics.csv. The six per-dataset rho values
-    are computed here directly from df (projected_nokta rows with a non-null
-    effective_rank), matching fig4b_per_dataset_scatter's computation exactly
-    so the two figures are guaranteed consistent with each other.
-
-    Both the asymptotic Spearman p-value and an exact permutation p-value are
-    reported. At n=6 the asymptotic p-value is unreliable (too few points for
-    the normal approximation), so the exact permutation test — computed over
-    all 6! = 720 orderings — is the statistic that should be cited in the
-    paper as the primary result.
     """
     from scipy.stats import spearmanr
     from itertools import permutations
 
-    # Step 1: per-dataset effective_rank vs F1 Spearman rho (same filter as fig4b)
     proj = df[(df["kernel_type"] == "projected_nokta") &
               df["effective_rank"].notna()].copy()
 
@@ -914,7 +900,6 @@ def fig_n3_vs_er_f1_correlation(
         print(f"  [skip] only {len(er_f1_rho)} datasets with enough data for ER-F1 rho")
         return
 
-    # Step 2: N3 per dataset from complexity_metrics.csv
     cdf = pd.read_csv(complexity_csv, index_col="dataset")
     if "N3" not in cdf.columns:
         print("  [skip] N3 missing from complexity_metrics.csv")
@@ -931,8 +916,6 @@ def fig_n3_vs_er_f1_correlation(
 
     rho, p_asymp = spearmanr(x_vals, y_vals)
 
-    # Exact permutation test — required at n=6 since the asymptotic p-value
-    # is not trustworthy with this few points.
     count = 0
     total = 0
     for perm in permutations(range(n)):
@@ -956,7 +939,7 @@ def fig_n3_vs_er_f1_correlation(
         )
         ax.annotate(
             _DS_LABEL.get(ds, ds.upper()), xy=(x, y),
-            xytext=(6, 4), textcoords="offset points", fontsize=8.5,
+            xytext=(6, 4), textcoords="offset points", fontsize=11,
         )
 
     if n >= 2:
@@ -968,7 +951,7 @@ def fig_n3_vs_er_f1_correlation(
         f"Spearman ρ = {rho:.3f}\n"
         f"exact permutation p = {p_exact:.3f}  (n={n})\n"
         f"(asymptotic p = {p_asymp:.3f})",
-        xy=(0.05, 0.06), xycoords="axes fraction", fontsize=9,
+        xy=(0.05, 0.06), xycoords="axes fraction", fontsize=11,
         ha="left", va="bottom",
         bbox=dict(boxstyle="round,pad=0.35", facecolor="lightyellow", edgecolor="gray"),
     )
@@ -978,16 +961,17 @@ def fig_n3_vs_er_f1_correlation(
     ax.legend(handles=[
         plt.Line2D([0], [0], marker="o", color="gray", ls="none", ms=7, label="Primary datasets"),
         plt.Line2D([0], [0], marker="^", color="gray", ls="none", ms=7, label="Secondary datasets"),
-    ], fontsize=8, loc="upper right")
+    ], fontsize=10, loc="upper right")
 
-    ax.set_xlabel("N3 (1-NN leave-one-out error rate)", fontsize=10)
-    ax.set_ylabel("Per-dataset Spearman ρ\n(Effective Rank vs. F1)", fontsize=10)
+    ax.set_xlabel("N3 (1-NN leave-one-out error rate)", fontsize=12)
+    ax.set_ylabel("Per-dataset Spearman ρ\n(Effective Rank vs. F1)", fontsize=12)
     ax.set_title("Local Class Separability Predicts the Direction\nof the Effective-Rank–F1 Relationship",
-                fontsize=12, fontweight="bold")
+                fontsize=14, fontweight="bold")
     ax.grid(True, alpha=0.25)
     fig.tight_layout()
     path = FIGURES_DIR / "fig_n3_vs_er_f1_correlation.png"
     fig.savefig(path, dpi=150, bbox_inches="tight")
+    fig.savefig(path.with_suffix(".pdf"), dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {path}")
     print(f"  N3 vs ER-F1-rho: Spearman rho={rho:.4f}, exact perm p={p_exact:.4f}, "
@@ -1012,6 +996,7 @@ def main() -> None:
     fig6_obs_f1_boxplot(df)
     fig7_quantum_baseline_comparison(df)
     plot_kta_and_f1_curves(raw_data, FIGURES_DIR / "fig_kta_f1_curves.png")
+    fig8_kta_vs_f1_scatter(raw_data)
     print_summary_table(df)
     fig_intrinsic_dim_mechanism()
     fig_n3_vs_er_f1_correlation(df)
