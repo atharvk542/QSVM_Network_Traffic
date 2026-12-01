@@ -1,3 +1,5 @@
+"""Loader for ADBench ``.npz`` datasets (Satellite, Mammography, Cardio, Pendigits, ...)."""
+
 from __future__ import annotations
 
 import os
@@ -7,8 +9,11 @@ import numpy as np
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MinMaxScaler
 
+from utils import balanced_subsample_indices
+
 
 def _find_adbench_npz(data_path: str, dataset_name: str) -> str:
+    """Find ``<name>.npz`` directly in data_path or in any subfolder (e.g. ``Classical/4_satellite.npz``)."""
     direct = os.path.join(data_path, f"{dataset_name}.npz")
     if os.path.isfile(direct):
         return direct
@@ -37,6 +42,14 @@ def load_adbench_data(
     random_state: int = 42,
     verbose: bool = True,
 ) -> Dict[str, Any]:
+    """
+    Load one ADBench dataset and return the standard split dict.
+
+    If the dataset has more than ``max_samples`` rows, a class-balanced
+    subsample is drawn first. Then a stratified 60/20/20 train/val/test split
+    (by default) is made and features are min-max scaled using training
+    statistics; the test set is clipped to [0, 1].
+    """
     npz_path = _find_adbench_npz(data_path, dataset_name)
 
     if verbose:
@@ -56,15 +69,7 @@ def load_adbench_data(
         print(f"  Class distribution: {dict(zip(u.tolist(), c.tolist()))}")
 
     if max_samples and len(X) > max_samples:
-        rng = np.random.default_rng(random_state)
-        normal_idx = np.where(y == 0)[0]
-        anom_idx = np.where(y == 1)[0]
-        n_normal = max_samples // 2
-        n_anom = max_samples - n_normal
-        sel_normal = rng.choice(normal_idx, min(n_normal, len(normal_idx)), replace=False)
-        sel_anom = rng.choice(anom_idx, min(n_anom, len(anom_idx)), replace=False)
-        sel_idx = np.concatenate([sel_normal, sel_anom])
-        rng.shuffle(sel_idx)
+        sel_idx = balanced_subsample_indices(y, max_samples, np.random.default_rng(random_state))
         X, y = X[sel_idx], y[sel_idx]
         if verbose:
             print(f"  Subsampled to {len(X)}")
@@ -76,6 +81,7 @@ def load_adbench_data(
         random_state=random_state,
     )
 
+    # val_ratio is a fraction of the whole dataset; rescale it to the train+val part
     adj_val = val_ratio / (1.0 - test_ratio)
     X_train, X_val, y_train, y_val = train_test_split(
         X_trainval, y_trainval,

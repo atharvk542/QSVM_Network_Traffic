@@ -63,6 +63,9 @@ DATASET_CONFIGS: Dict[str, Dict[str, str]] = {
 PRIMARY_DATASETS   = ["nsl-kdd", "satellite", "mammography", "unsw"]
 SECONDARY_DATASETS = ["cardio", "pendigits"]
 
+
+# ── Data loading ──────────────────────────────────────────────────────────────
+
 def _load_raw(name: str, cfg: Dict, max_samples: Optional[int]) -> Optional[Dict[str, Any]]:
     try:
         if cfg["type"] == "nsl_kdd":
@@ -88,7 +91,12 @@ def _load_raw(name: str, cfg: Dict, max_samples: Optional[int]) -> Optional[Dict
 
 
 def load_dataset(name: str, cfg: Dict) -> Optional[Dict[str, Any]]:
-    # Full dataset (no sampling limit) for metrics 1-9
+    """
+    Load a dataset twice: in full (for the pure-data metrics) and at the
+    experiment size of 2000 samples (for the Isolation Forest, kernel and CMI
+    metrics, which should reflect what the QSVM actually sees).
+    """
+    # Full dataset (no sampling limit) for the pure-data metrics
     d_full = _load_raw(name, cfg, max_samples=None)
     if d_full is None:
         return None
@@ -96,7 +104,7 @@ def load_dataset(name: str, cfg: Dict) -> Optional[Dict[str, Any]]:
     X_full = np.concatenate([d_full["X_train"], d_full["X_val"], d_full["X_test"]], axis=0)
     y_full = np.concatenate([d_full["y_train"], d_full["y_val"], d_full["y_test"]], axis=0)
 
-    # Experiment-size split for metrics 9-12
+    # Experiment-size split for the IF-AUC, kernel and CMI metrics
     d_exp = _load_raw(name, cfg, max_samples=2000)
     if d_exp is None:
         return None
@@ -126,6 +134,8 @@ def _stratified_subsample(
         idx_list.append(sel)
     return np.concatenate(idx_list)
 
+
+# ── Group 1: pure data metrics ────────────────────────────────────────────────
 
 def compute_IR(y: np.ndarray) -> float:
     """Imbalance ratio: majority count / minority count."""
@@ -198,7 +208,7 @@ def compute_N3(X: np.ndarray, y: np.ndarray, max_samples: int = 2000) -> float:
 def compute_intrinsic_dim(X: np.ndarray, threshold: float = 0.95) -> Tuple[int, float]:
     """PCA components needed to retain `threshold` fraction of variance."""
     n_features = X.shape[1]
-    n_comp = min(n_features, X.shape[0] - 1, n_features)
+    n_comp = min(n_features, X.shape[0] - 1)
     if n_comp < 1:
         return 1, 1.0 / n_features
     pca = PCA(n_components=n_comp, random_state=RANDOM_SEED)
@@ -233,7 +243,7 @@ def compute_anomaly_compactness(
     d_all = pdist(X[all_idx], metric="euclidean")
     mean_all = float(d_all.mean()) if len(d_all) > 0 else np.nan
 
-    if mean_all is None or mean_all < 1e-12:
+    if mean_all < 1e-12:
         return np.nan
     return float(mean_anom / mean_all)
 
@@ -317,6 +327,8 @@ def compute_IF_AUC(
         return np.nan
 
 
+# ── Group 2: kernel matrix metrics ────────────────────────────────────────────
+
 def compute_kernel_metrics(
     X_train: np.ndarray,
     y_train: np.ndarray,
@@ -382,6 +394,9 @@ def compute_kernel_metrics(
         print(f"  [WARN] Kernel metric computation failed: {exc}")
         return np.nan, np.nan
 
+
+# ── Group 3: CMI structure ────────────────────────────────────────────────────
+
 def compute_cmi_locality_ratio(
     M: np.ndarray,
     groups: List[Dict],
@@ -429,6 +444,9 @@ def compute_cmi_locality_ratio(
 
     return float(adjacent_cmi / total_cmi)
 
+
+# ── Target variable ───────────────────────────────────────────────────────────
+
 def compute_mean_delta_f1(results_path: Path) -> Dict[str, float]:
     """
     mean_delta_F1 = mean(F1_XYZ_ZZadj) - mean(F1_ZZZ_adj),
@@ -473,6 +491,7 @@ def compute_mean_delta_f1(results_path: Path) -> Dict[str, float]:
 # ── Main pipeline ─────────────────────────────────────────────────────────────
 
 def compute_all_metrics(dataset_order: List[str]) -> pd.DataFrame:
+    """Compute every metric for each dataset; returns one row per dataset."""
     delta_f1_map = compute_mean_delta_f1(RESULTS_PATH)
 
     records = []
@@ -538,7 +557,7 @@ def compute_all_metrics(dataset_order: List[str]) -> pd.DataFrame:
         print("  [CMI] Computing CMI matrix and groups (used for metrics 10-12)...")
         try:
             from experiments import compute_group_params
-            from grouping import compute_conditional_mi_matrix, get_conditional_mi_groups
+            from grouping import get_conditional_mi_groups
 
             n_groups, group_size = compute_group_params(n_feat, target_group_size=6)
             groups, cmi_matrix = get_conditional_mi_groups(
@@ -573,7 +592,10 @@ def compute_all_metrics(dataset_order: List[str]) -> pd.DataFrame:
         row["mean_delta_F1"] = delta_f1_map.get(ds_name, np.nan)
 
         dF = row["mean_delta_F1"]
-        print(f"  Done.  delta_F1 = {dF:.4f}" if not (isinstance(dF, float) and np.isnan(dF)) else "  Done.  delta_F1 = N/A")
+        if isinstance(dF, float) and np.isnan(dF):
+            print("  Done.  delta_F1 = N/A")
+        else:
+            print(f"  Done.  delta_F1 = {dF:.4f}")
 
         records.append(row)
 
@@ -590,6 +612,9 @@ def compute_all_metrics(dataset_order: List[str]) -> pd.DataFrame:
         "CMI_locality_ratio", "mean_delta_F1",
     ]
     return df[[c for c in col_order if c in df.columns]]
+
+
+# ── Reporting ─────────────────────────────────────────────────────────────────
 
 def compute_spearman_table(df: pd.DataFrame) -> pd.DataFrame:
     """Spearman rho and p-value for each metric vs mean_delta_F1."""

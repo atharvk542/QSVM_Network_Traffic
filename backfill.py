@@ -6,6 +6,7 @@ Adds to results/sample_efficiency.json:
   2. IQP kernel        (kernel_type="iqp",            grouping="conditional_mi")
   3. Random grouping   (kernel_type="projected_nokta", grouping="random",
                         observable_set="XYZ_ZZadj")
+     — run_random_projected() exists but is not currently called from main().
 
 Skips any cell already present. Run from project root:
     python backfill.py
@@ -14,9 +15,8 @@ Skips any cell already present. Run from project root:
 from __future__ import annotations
 
 import json
+import traceback
 from pathlib import Path
-
-import numpy as np
 
 from experiments import (
     _json_serializable,
@@ -24,9 +24,8 @@ from experiments import (
     load_dataset,
     run_single_experiment,
 )
-from grouping import get_random_groups
-from qsvm_model import IQPKernelQSVM, FidelityKernelQSVM
-from sklearn.metrics import f1_score, roc_auc_score, balanced_accuracy_score
+from grouping import get_conditional_mi_groups
+from qsvm_model import IQPKernelQSVM
 
 DATASETS = ["satellite", "nsl-kdd", "mammography", "unsw"]
 SEEDS = [42, 123, 456]
@@ -110,11 +109,15 @@ def run_iqp(dataset_name, data, seed, n_actual, groups, existing):
         existing.append(result)
         _save(existing)
     except Exception:
-        import traceback; traceback.print_exc()
+        traceback.print_exc()
 
 
 def run_fidelity(dataset_name, data, seed, n_actual, groups, existing):
-    """Run fidelity kernel for one cell."""
+    """Run the (untrained) fidelity kernel for one cell.
+
+    ``groups`` is accepted for symmetry with run_iqp; run_single_experiment
+    recomputes the same CMI groups itself.
+    """
     if _already_done(
         existing, dataset_name, "fidelity", "conditional_mi", seed, n_actual
     ):
@@ -132,7 +135,7 @@ def run_fidelity(dataset_name, data, seed, n_actual, groups, existing):
         existing.append(result)
         _save(existing)
     except Exception:
-        import traceback; traceback.print_exc()
+        traceback.print_exc()
 
 
 def run_random_projected(dataset_name, data, seed, n_actual, n_features, existing):
@@ -145,11 +148,7 @@ def run_random_projected(dataset_name, data, seed, n_actual, n_features, existin
 
     print(f"  Running random_projected seed={seed} n={n_actual}")
     try:
-        _, group_size = compute_group_params(n_features, target_group_size=6)
-        random_groups = get_random_groups(n_features, group_size=group_size, seed=seed)
-
-        # Temporarily swap groups into data dict for run_single_experiment
-        # by using grouping_strategy="random"
+        # run_single_experiment builds the random groups itself (seeded by `seed`)
         result = run_single_experiment(
             dataset_name, "random", data, CONFIG, seed,
             kernel_type="projected_nokta",
@@ -160,7 +159,7 @@ def run_random_projected(dataset_name, data, seed, n_actual, n_features, existin
         existing.append(result)
         _save(existing)
     except Exception:
-        import traceback; traceback.print_exc()
+        traceback.print_exc()
 
 
 def main():
@@ -171,7 +170,6 @@ def main():
         print(f"\n{'#' * 60}")
         print(f"# {dataset_name}")
         print(f"{'#' * 60}")
-
         data_path = DATA_PATHS[dataset_name]
 
         for n_samples in SAMPLE_SIZES:
@@ -184,8 +182,7 @@ def main():
             n_features = data["n_features"]
             _, group_size = compute_group_params(n_features, target_group_size=6)
 
-            # Pre-compute CMI groups once per (dataset, n) — reused for fidelity and IQP
-            from grouping import get_conditional_mi_groups
+            # CMI groups once per (dataset, n) — used by the IQP runs
             groups, _ = get_conditional_mi_groups(
                 data["X_train"], data["y_train"],
                 n_groups=n_features // group_size,

@@ -1,3 +1,5 @@
+"""Loader for NSL-KDD (KDDTrain+ for training/validation, KDDTest+ as the fixed test set)."""
+
 from __future__ import annotations
 
 from typing import Any, Dict, List
@@ -6,6 +8,8 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MinMaxScaler
+
+from utils import balanced_subsample_indices
 
 
 _COLUMNS = [
@@ -30,6 +34,7 @@ _CONTINUOUS_FEATURES: List[str] = [
 
 
 def _load_raw(path: str) -> pd.DataFrame:
+    """Read one KDD file, drop categorical columns, and add a binary label ``y`` (1 = attack)."""
     df = pd.read_csv(path, names=_COLUMNS, header=None)
     df = df.drop_duplicates().dropna()
     df = df.drop(columns=["protocol_type", "service", "flag", "difficulty"])
@@ -47,6 +52,13 @@ def load_nsl_kdd_data(
     random_state: int = 42,
     verbose: bool = True,
 ) -> Dict[str, Any]:
+    """
+    Load NSL-KDD and return the standard split dict.
+
+    The training file is optionally class-balanced down to ``max_samples``,
+    scaled, and split into train/val. KDDTest+ is used unchanged as the test
+    set (scaled with training statistics and clipped to [0, 1]).
+    """
     if verbose:
         print("=== Loading NSL-KDD Dataset ===")
         print(f"  Train path: {train_path}")
@@ -73,15 +85,7 @@ def load_nsl_kdd_data(
         print(f"  Test  — Class distribution: {dict(zip(u2.tolist(), c2.tolist()))}")
 
     if max_samples and len(X_tr_full) > max_samples:
-        rng = np.random.default_rng(random_state)
-        n_normal = max_samples // 2
-        n_attack = max_samples - n_normal
-        normal_idx = np.where(y_tr_full == 0)[0]
-        attack_idx = np.where(y_tr_full == 1)[0]
-        sel_normal = rng.choice(normal_idx, min(n_normal, len(normal_idx)), replace=False)
-        sel_attack = rng.choice(attack_idx, min(n_attack, len(attack_idx)), replace=False)
-        sel = np.concatenate([sel_normal, sel_attack])
-        rng.shuffle(sel)
+        sel = balanced_subsample_indices(y_tr_full, max_samples, np.random.default_rng(random_state))
         X_tr_full = X_tr_full[sel]
         y_tr_full = y_tr_full[sel]
         if verbose:

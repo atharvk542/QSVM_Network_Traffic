@@ -1,16 +1,16 @@
-"""UNSW-NB15 data loader matching the cicids_loader interface."""
+"""UNSW-NB15 data loader (returns the same split dict as the other loaders)."""
 
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict
 
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MinMaxScaler
 
-from utils import handle_missing_values, remove_constant_features
+from utils import balanced_subsample_indices, handle_missing_values, remove_constant_features
 
 # Categorical columns to drop (not useful as numeric features)
 _UNSW_CAT_COLS = {"proto", "service", "state", "attack_cat"}
@@ -78,15 +78,7 @@ def load_unsw_data(
 
     # Balanced sampling of training set
     if max_samples and len(X_tr_raw) > max_samples:
-        rng = np.random.default_rng(random_state)
-        normal_idx = np.where(y_tr_raw == 0)[0]
-        attack_idx = np.where(y_tr_raw == 1)[0]
-        n_normal = max_samples // 2
-        n_attack = max_samples - n_normal
-        sel_normal = rng.choice(normal_idx, min(n_normal, len(normal_idx)), replace=False)
-        sel_attack = rng.choice(attack_idx, min(n_attack, len(attack_idx)), replace=False)
-        sel_idx = np.concatenate([sel_normal, sel_attack])
-        rng.shuffle(sel_idx)
+        sel_idx = balanced_subsample_indices(y_tr_raw, max_samples, np.random.default_rng(random_state))
         X_tr_raw = X_tr_raw[sel_idx]
         y_tr_raw = y_tr_raw[sel_idx]
         if verbose:
